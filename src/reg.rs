@@ -13,7 +13,7 @@ use ux::*;
 /// | 7 | L | General-purpose |
 ///
 /// # Methods
-/// get_reg(u3) -> u16
+/// get_reg(u3) -> u8
 /// get_pair(u3) -> u16
 /// set_reg(u3, u8)
 /// get_pair(u3, u16)
