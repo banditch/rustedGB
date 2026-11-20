@@ -1,3 +1,7 @@
+use std::fmt::Debug;
+
+use crate::cartridge::Cartridge;
+
 const REGIONS: [(u16, u16); 10] = [
     (0x0000, 0x7FFF), // C ROM
     (0x8000, 0x9FFF), // VRAM
@@ -11,14 +15,23 @@ const REGIONS: [(u16, u16); 10] = [
     (0xFFFF, 0xFFFF), // INTERRUPT E
 ];
 
-struct Bus {
+#[derive(Debug)]
+pub struct Bus {
+    car: Cartridge,
     wram: [u8; 8192],
     hram: [u8; 127],
+}
+
+impl Default for Bus {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Bus {
     pub fn new() -> Bus {
         Bus {
+            car: Cartridge::new(),
             wram: [0x0; 8192],
             hram: [0x0; 127],
         }
@@ -26,16 +39,16 @@ impl Bus {
 
     fn read_byte(&mut self, addr: u16) -> Option<u8> {
         match get_region(addr) {
-            (0x0000, 0x7FFF) => None,                                      // C ROM,
-            (0x8000, 0x9FFF) => None,                                      // VRAM,
-            (0xA000, 0xBFFF) => None,                                      // C RAM,
+            (0x0000, 0x7FFF) => self.car.read_byte(addr), // C ROM,
+            (0x8000, 0x9FFF) => None,                     // VRAM,
+            (0xA000, 0xBFFF) => None,                     // C RAM,
             (0xC000, 0xDFFF) => Some(self.wram[(addr - 0xC000) as usize]), // WRAM
             (0xE000, 0xFDFF) => Some(self.wram[(addr - 0xE000) as usize]), // WRAM ECHO,
-            (0xFE00, 0xFE9F) => None,                                      // OAM,
-            (0xFEA0, 0xFEFF) => None,                                      // UNUSABLE,
-            (0xFF00, 0xFF7F) => None,                                      // IO REG,
+            (0xFE00, 0xFE9F) => None,                     // OAM,
+            (0xFEA0, 0xFEFF) => None,                     // UNUSABLE,
+            (0xFF00, 0xFF7F) => None,                     // IO REG,
             (0xFF80, 0xFFFE) => Some(self.hram[(addr - 0xFF80) as usize]), // HRAM
-            (0xFFFF, 0xFFFF) => None,                                      // INTERRUPT ENABLE,
+            (0xFFFF, 0xFFFF) => None,                     // INTERRUPT ENABLE,
             _ => None,
         }
     }
@@ -175,7 +188,6 @@ mod tests {
         let mut bus = Bus::new();
 
         for addr in [
-            0x0000, 0x7FFF, // Cartridge ROM
             0x8000, 0x9FFF, // VRAM
             0xA000, 0xBFFF, // Cartridge RAM
             0xFE00, 0xFE9F, // OAM
@@ -194,5 +206,103 @@ mod tests {
             assert_eq!(get_region(start), (start, end));
             assert_eq!(get_region(end), (start, end));
         }
+    }
+
+    // Helper: create a Bus with a synthetic ROM-only cartridge.
+    fn bus_with_rom(rom: Vec<u8>) -> Bus {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.gb");
+
+        std::fs::write(&path, rom).unwrap();
+
+        let car = Cartridge::load(path.to_str().unwrap()).unwrap();
+
+        Bus {
+            car,
+            wram: [0; 8192],
+            hram: [0; 127],
+        }
+    }
+
+    // Helper: create valid 32 KiB ROM data.
+    fn valid_rom() -> Vec<u8> {
+        let mut rom = vec![0; 32768];
+
+        rom[0x0147] = 0x00; // ROM ONLY
+        rom[0x0148] = 0x00; // 32 KiB ROM
+        rom[0x0149] = 0x00; // No RAM
+
+        rom
+    }
+
+    #[test]
+    fn test_bus_cartridge_read() {
+        let mut rom = valid_rom();
+
+        rom[0x0000] = 0x11;
+        rom[0x3FFF] = 0x22;
+        rom[0x4000] = 0x42;
+        rom[0x7FFF] = 0x99;
+
+        let mut bus = bus_with_rom(rom);
+
+        assert_eq!(bus.read_byte(0x0000), Some(0x11));
+        assert_eq!(bus.read_byte(0x3FFF), Some(0x22));
+        assert_eq!(bus.read_byte(0x4000), Some(0x42));
+        assert_eq!(bus.read_byte(0x7FFF), Some(0x99));
+    }
+
+    #[test]
+    fn test_bus_rom_write_protection() {
+        let mut rom = valid_rom();
+        rom[0x4000] = 0x42;
+
+        let mut bus = bus_with_rom(rom);
+
+        bus.write_byte(0x4000, 0xFF);
+
+        // ROM must remain unchanged.
+        assert_eq!(bus.read_byte(0x4000), Some(0x42));
+    }
+
+    #[test]
+    fn test_bus_cartridge_wram_independence() {
+        let mut rom = valid_rom();
+        rom[0x4000] = 0x42;
+
+        let mut bus = bus_with_rom(rom);
+
+        bus.write_byte(0xC000, 0xAB);
+        bus.write_byte(0xFF80, 0xCD);
+
+        // Cartridge data is unchanged.
+        assert_eq!(bus.read_byte(0x4000), Some(0x42));
+
+        // WRAM still works.
+        assert_eq!(bus.read_byte(0xC000), Some(0xAB));
+
+        // Echo RAM still mirrors WRAM.
+        assert_eq!(bus.read_byte(0xE000), Some(0xAB));
+
+        // HRAM still works.
+        assert_eq!(bus.read_byte(0xFF80), Some(0xCD));
+    }
+
+    #[test]
+    fn test_bus_rom_boundaries() {
+        let mut rom = valid_rom();
+
+        rom[0x7FFF] = 0xAA;
+
+        let mut bus = bus_with_rom(rom);
+
+        // Last cartridge ROM address.
+        assert_eq!(bus.read_byte(0x7FFF), Some(0xAA));
+
+        // First VRAM address, not cartridge ROM.
+        assert_eq!(bus.read_byte(0x8000), None);
+
+        // Cartridge RAM is not implemented yet.
+        assert_eq!(bus.read_byte(0xA000), None);
     }
 }

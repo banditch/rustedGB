@@ -1,8 +1,9 @@
-use crate::reg::Register;
+use crate::{bus::Bus, reg::Register};
 
 #[derive(Debug, Default)]
 struct Cpu {
     reg: Register,
+    bus: Bus,
     pc: u16,
     sp: u16,
 }

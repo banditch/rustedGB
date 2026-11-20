@@ -1,4 +1,5 @@
-struct Cartridge {
+#[derive(Debug)]
+pub struct Cartridge {
     data: [u8; 32768],
     title: Option<String>,
     ctype: u8,
@@ -39,7 +40,7 @@ impl Cartridge {
         Ok(car)
     }
 
-    fn read_byte(&self, addr: u16) -> Option<u8> {
+    pub fn read_byte(&self, addr: u16) -> Option<u8> {
         if addr < 0x8000 {
             Some(self.data[addr as usize])
         } else {
@@ -47,7 +48,7 @@ impl Cartridge {
         }
     }
 
-    fn write_byte(&mut self, addr: u16, byte: u8) -> Option<()> {
+    pub fn write_byte(&mut self, addr: u16, byte: u8) -> Option<()> {
         None
     }
 }
