@@ -5,3 +5,6 @@ edition = "2024"
 
 [dependencies]
 ux = "0.1.6"
+
+[dev-dependencies]
+tempfile = "3.27.0"
