@@ -37,7 +37,7 @@ impl Bus {
         }
     }
 
-    fn read_byte(&mut self, addr: u16) -> Option<u8> {
+    pub fn read_byte(&mut self, addr: u16) -> Option<u8> {
         match get_region(addr) {
             (0x0000, 0x7FFF) => self.car.read_byte(addr), // C ROM,
             (0x8000, 0x9FFF) => None,                     // VRAM,
@@ -53,7 +53,7 @@ impl Bus {
         }
     }
 
-    fn write_byte(&mut self, addr: u16, byte: u8) -> Option<()> {
+    pub fn write_byte(&mut self, addr: u16, byte: u8) -> Option<()> {
         match get_region(addr) {
             (0x0000, 0x7FFF) => None, // C ROM,
             (0x8000, 0x9FFF) => None, // VRAM,

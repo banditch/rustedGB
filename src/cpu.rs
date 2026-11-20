@@ -9,6 +9,14 @@ struct Cpu {
 }
 
 impl Cpu {
+    fn fetch(&mut self) -> Option<u8> {
+        let byte = self.bus.read_byte(self.pc)?;
+        self.add_pc(1);
+        return Some(byte);
+    }
+}
+
+impl Cpu {
     fn add_pc(&mut self, off: u16) {
         self.pc = self.pc.wrapping_add(off)
     }
@@ -155,5 +163,93 @@ mod tests {
 
         assert_eq!(cpu.pc, 0x1236);
         assert_eq!(cpu.sp, 0xFFFC);
+    }
+
+    #[test]
+    fn test_fetch_byte() {
+        let mut cpu = Cpu::default();
+
+        cpu.bus.write_byte(0xC000, 0x42);
+        cpu.set_pc(0xC000);
+
+        assert_eq!(cpu.fetch(), Some(0x42));
+        assert_eq!(cpu.pc, 0xC001);
+    }
+
+    #[test]
+    fn test_fetch_consecutive_bytes() {
+        let mut cpu = Cpu::default();
+
+        cpu.bus.write_byte(0xC000, 0x12);
+        cpu.bus.write_byte(0xC001, 0x34);
+        cpu.bus.write_byte(0xC002, 0x56);
+
+        cpu.set_pc(0xC000);
+
+        assert_eq!(cpu.fetch(), Some(0x12));
+        assert_eq!(cpu.pc, 0xC001);
+
+        assert_eq!(cpu.fetch(), Some(0x34));
+        assert_eq!(cpu.pc, 0xC002);
+
+        assert_eq!(cpu.fetch(), Some(0x56));
+        assert_eq!(cpu.pc, 0xC003);
+    }
+
+    #[test]
+    fn test_fetch_unsupported_address() {
+        let mut cpu = Cpu::default();
+
+        // VRAM is not implemented yet.
+        cpu.set_pc(0x8000);
+
+        assert_eq!(cpu.fetch(), None);
+
+        // PC must not change if the fetch fails.
+        assert_eq!(cpu.pc, 0x8000);
+    }
+
+    #[test]
+    fn test_fetch_wram_echo() {
+        let mut cpu = Cpu::default();
+
+        cpu.bus.write_byte(0xC123, 0xAB);
+        cpu.set_pc(0xE123);
+
+        // Echo RAM mirrors WRAM.
+        assert_eq!(cpu.fetch(), Some(0xAB));
+        assert_eq!(cpu.pc, 0xE124);
+    }
+
+    #[test]
+    fn test_fetch_across_memory_regions() {
+        let mut cpu = Cpu::default();
+
+        cpu.bus.write_byte(0xDFFF, 0xAA);
+        cpu.bus.write_byte(0xC000, 0xBB);
+
+        cpu.set_pc(0xDFFF);
+
+        assert_eq!(cpu.fetch(), Some(0xAA));
+        assert_eq!(cpu.pc, 0xE000);
+
+        // E000 is the echo of C000.
+        assert_eq!(cpu.fetch(), Some(0xBB));
+        assert_eq!(cpu.pc, 0xE001);
+    }
+
+    #[test]
+    fn test_fetch_hram_boundary() {
+        let mut cpu = Cpu::default();
+
+        cpu.bus.write_byte(0xFFFE, 0x77);
+        cpu.set_pc(0xFFFE);
+
+        assert_eq!(cpu.fetch(), Some(0x77));
+        assert_eq!(cpu.pc, 0xFFFF);
+
+        // Interrupt Enable register is not implemented yet.
+        assert_eq!(cpu.fetch(), None);
+        assert_eq!(cpu.pc, 0xFFFF);
     }
 }
