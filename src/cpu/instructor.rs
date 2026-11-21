@@ -40,6 +40,15 @@ impl Instructor for Cpu {
         let byte = self.fetch()?;
         match byte {
             0x00 => Ok(()),
+            0x01..=0x3F => match byte & 0b11000111 {
+                0b00000100 => increse(self, u3::new((byte & 0b000111000) >> 3)),
+                0b00000101 => decrese(self, u3::new((byte & 0b000111000) >> 3)),
+                0b00000110 => immediate_load(self, &byte),
+                _ => Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "instruction is not suported yet",
+                )),
+            },
             0x40..=0x7F => {
                 if byte == 0x76 {
                     Err(Error::new(ErrorKind::Unsupported, "halt is not suported"))
@@ -51,6 +60,29 @@ impl Instructor for Cpu {
             _ => Err(Error::new(ErrorKind::InvalidData, "instruction not valid")),
         }
     }
+}
+
+fn increse(cpu: &mut Cpu, opr: u3) -> Result<(), Error> {
+    let val = read_operand(cpu, opr)?;
+    cpu.reg.flags.z = val.wrapping_add(1) == 0;
+    cpu.reg.flags.n = false;
+    cpu.reg.flags.h = (val & 0x0F) == 0x0F;
+    cpu.reg.update_flag_reg();
+    write_operand(cpu, opr, val.wrapping_add(1))
+}
+
+fn decrese(cpu: &mut Cpu, opr: u3) -> Result<(), Error> {
+    let val = read_operand(cpu, opr)?;
+    cpu.reg.flags.z = val.wrapping_sub(1) == 0;
+    cpu.reg.flags.n = true;
+    cpu.reg.flags.h = (val & 0x0F) == 0x00;
+    cpu.reg.update_flag_reg();
+    write_operand(cpu, opr, val.wrapping_sub(1))
+}
+
+fn immediate_load(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    let val = cpu.fetch()?;
+    write_operand(cpu, u3::new((byte & 0b000111000) >> 3), val)
 }
 
 fn load_register(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
@@ -99,6 +131,7 @@ fn and(cpu: &mut Cpu, areg: u3, a: u8, src: u8) -> Result<(), Error> {
     cpu.reg.update_flag_reg();
     write_operand(cpu, areg, res)
 }
+
 fn xor(cpu: &mut Cpu, areg: u3, a: u8, src: u8) -> Result<(), Error> {
     let res = a ^ src;
     cpu.reg.flags.z = res == 0;
@@ -524,5 +557,369 @@ mod tests {
         // No accumulator or flag changes.
         assert_eq!(cpu.reg.get_reg(u3::new(0)), 0x42);
         assert_eq!(cpu.reg.get_reg(u3::new(1)), flags_before);
+    }
+
+    #[test]
+    fn test_all_immediate_load_instructions() {
+        use ux::u3;
+
+        // Opcode destination codes:
+        // 0=B, 1=C, 2=D, 3=E, 4=H, 5=L, 6=(HL), 7=A
+        let mapping: [Option<usize>; 8] = [
+            Some(2),
+            Some(3),
+            Some(4),
+            Some(5),
+            Some(6),
+            Some(7),
+            None,
+            Some(0),
+        ];
+
+        let initial = [0x11, 0xB0, 0x22, 0x33, 0x44, 0x55, 0xC1, 0x23];
+
+        for dst in 0u8..8 {
+            let opcode = (dst << 3) | 0x06;
+            let mut cpu = Cpu::default();
+
+            for (i, value) in initial.iter().enumerate() {
+                cpu.reg.set_reg(u3::new(i as u8), *value);
+            }
+
+            // HL initially points to writable RAM.
+            assert_eq!(cpu.reg.get_pair(u3::new(6)), 0xC123);
+            assert_eq!(cpu.bus.write_byte(0xC123, 0x77), Some(()));
+
+            cpu.pc = 0xC000;
+            cpu.bus.write_byte(0xC000, opcode);
+            cpu.bus.write_byte(0xC001, 0xAB);
+
+            assert!(
+                cpu.step().is_ok(),
+                "Failed immediate load opcode {opcode:#04X}"
+            );
+
+            let mut expected = initial;
+            let expected_memory = match mapping[dst as usize] {
+                Some(index) => {
+                    expected[index] = 0xAB;
+                    0x77
+                }
+                None => 0xAB,
+            };
+
+            // Only the destination register should change.
+            // F must remain unchanged.
+            for (i, value) in expected.iter().enumerate() {
+                assert_eq!(
+                    cpu.reg.get_reg(u3::new(i as u8)),
+                    *value,
+                    "Opcode {opcode:#04X}, register index {i}"
+                );
+            }
+
+            // Only LD (HL),d8 should modify memory.
+            assert_eq!(
+                cpu.bus.read_byte(0xC123),
+                Some(expected_memory),
+                "Wrong memory for opcode {opcode:#04X}"
+            );
+
+            // Opcode + immediate operand = 2 bytes.
+            assert_eq!(cpu.pc, 0xC002, "Wrong PC for opcode {opcode:#04X}");
+        }
+    }
+
+    #[test]
+    fn test_immediate_load_fetch_error() {
+        use ux::u3;
+
+        let mut cpu = Cpu::default();
+
+        // LD B,d8 at the final readable HRAM address.
+        cpu.bus.write_byte(0xFFFE, 0x06);
+        cpu.pc = 0xFFFE;
+
+        cpu.reg.set_reg(u3::new(2), 0x42);
+        cpu.reg.set_reg(u3::new(1), 0xB0);
+
+        assert_eq!(cpu.step().unwrap_err().kind(), ErrorKind::UnexpectedEof);
+
+        // Opcode fetched; immediate byte could not be fetched.
+        assert_eq!(cpu.pc, 0xFFFF);
+
+        // Destination and flags remain unchanged.
+        assert_eq!(cpu.reg.get_reg(u3::new(2)), 0x42);
+        assert_eq!(cpu.reg.get_reg(u3::new(1)), 0xB0);
+    }
+
+    #[test]
+    fn test_immediate_load_memory_write_error() {
+        use ux::u3;
+
+        let mut cpu = Cpu::default();
+
+        cpu.pc = 0xC000;
+
+        cpu.bus.write_byte(0xC000, 0x36); // LD (HL),d8
+        cpu.bus.write_byte(0xC001, 0xAB);
+
+        // VRAM is not implemented.
+        cpu.reg.set_pair(u3::new(6), 0x8000);
+        cpu.reg.set_reg(u3::new(1), 0xB0);
+
+        assert_eq!(cpu.step().unwrap_err().kind(), ErrorKind::InvalidData);
+
+        // Both instruction bytes were fetched successfully.
+        assert_eq!(cpu.pc, 0xC002);
+
+        // HL and flags remain unchanged.
+        assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x8000);
+        assert_eq!(cpu.reg.get_reg(u3::new(1)), 0xB0);
+    }
+
+    #[test]
+    fn test_unimplemented_low_opcodes() {
+        let mut cpu = Cpu::default();
+
+        for opcode in 0x01u8..=0x3F {
+            // Skip the eight supported LD r,d8 opcodes.
+            let pattern = opcode & 0b1100_0111;
+
+            if matches!(pattern, 0x04 | 0x05 | 0x06) {
+                continue;
+            }
+
+            cpu.pc = 0xC000;
+            cpu.bus.write_byte(0xC000, opcode);
+            cpu.bus.write_byte(0xC001, 0xAB);
+
+            assert_eq!(
+                cpu.step().unwrap_err().kind(),
+                ErrorKind::Unsupported,
+                "Opcode {opcode:#04X} should be unsupported"
+            );
+
+            // Unsupported instructions must not consume
+            // an immediate byte.
+            assert_eq!(cpu.pc, 0xC001, "Wrong PC for opcode {opcode:#04X}");
+        }
+    }
+
+    #[test]
+    fn test_all_inc_dec_opcodes() {
+        use ux::u3;
+
+        // 8 INC + 8 DEC instructions.
+        for operation in [0x04u8, 0x05] {
+            let is_dec = operation == 0x05;
+
+            for operand in 0u8..8 {
+                let opcode = (operand << 3) | operation;
+
+                for value in [0x00u8, 0x01, 0x0E, 0x0F, 0x10, 0x1F, 0x20, 0x7F, 0xFF] {
+                    for carry_in in [false, true] {
+                        let mut cpu = Cpu::default();
+
+                        // A, F, B, C, D, E, H, L
+                        let initial = [0x80, 0x00, 0x11, 0x22, 0x33, 0x44, 0xC1, 0x23];
+
+                        for (i, v) in initial.iter().enumerate() {
+                            cpu.reg.set_reg(u3::new(i as u8), *v);
+                        }
+
+                        // Start with flags set, to check that
+                        // Z/N/H are replaced and C is preserved.
+                        cpu.reg.flags.z = true;
+                        cpu.reg.flags.n = true;
+                        cpu.reg.flags.h = true;
+                        cpu.reg.flags.c = carry_in;
+                        cpu.reg.update_flag_reg();
+
+                        // Initialize memory at the original HL.
+                        cpu.bus.write_byte(0xC123, 0xA5);
+
+                        // Operand code -> internal register index.
+                        let target = match operand {
+                            0..=5 => Some((operand + 2) as usize),
+                            6 => None,    // (HL)
+                            7 => Some(0), // A
+                            _ => unreachable!(),
+                        };
+
+                        match target {
+                            Some(index) => {
+                                cpu.reg.set_reg(u3::new(index as u8), value);
+                            }
+                            None => {
+                                cpu.bus.write_byte(0xC123, value);
+                            }
+                        }
+
+                        let before: [u8; 8] =
+                            std::array::from_fn(|i| cpu.reg.get_reg(u3::new(i as u8)));
+
+                        let result = if is_dec {
+                            value.wrapping_sub(1)
+                        } else {
+                            value.wrapping_add(1)
+                        };
+
+                        let half_carry = if is_dec {
+                            value & 0x0F == 0
+                        } else {
+                            value & 0x0F == 0x0F
+                        };
+
+                        let expected_f: u8 = (u8::from(result == 0) << 7)
+                            | (u8::from(is_dec) << 6)
+                            | (u8::from(half_carry) << 5)
+                            | (u8::from(carry_in) << 4);
+
+                        cpu.pc = 0xC000;
+                        cpu.bus.write_byte(0xC000, opcode);
+
+                        assert!(
+                            cpu.step().is_ok(),
+                            "Failed opcode={opcode:#04X}, \
+                             value={value:#04X}, carry={carry_in}"
+                        );
+
+                        // Verify the result and all unchanged registers.
+                        for i in 0..8 {
+                            let expected = if i == 1 {
+                                expected_f
+                            } else if target == Some(i) {
+                                result
+                            } else {
+                                before[i]
+                            };
+
+                            assert_eq!(
+                                cpu.reg.get_reg(u3::new(i as u8)),
+                                expected,
+                                "Wrong register {i}: opcode={opcode:#04X}, \
+                                 value={value:#04X}, carry={carry_in}"
+                            );
+                        }
+
+                        // Only INC/DEC (HL) may modify memory.
+                        assert_eq!(
+                            cpu.bus.read_byte(0xC123),
+                            Some(if operand == 6 { result } else { 0xA5 }),
+                            "Wrong memory: opcode={opcode:#04X}"
+                        );
+
+                        // INC/DEC are one-byte instructions.
+                        assert_eq!(cpu.pc, 0xC001, "Wrong PC: opcode={opcode:#04X}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_inc_dec_known_flag_cases() {
+        use ux::u3;
+
+        // opcode, original B, carry, expected B, expected F
+        let cases = [
+            (0x04u8, 0x0F, false, 0x10, 0x20), // INC: half-carry
+            (0x04, 0xFF, true, 0x00, 0xB0),    // INC: zero, half-carry, C preserved
+            (0x05, 0x10, false, 0x0F, 0x60),   // DEC: half-borrow
+            (0x05, 0x00, true, 0xFF, 0x70),    // DEC: half-borrow, C preserved
+            (0x05, 0x01, false, 0x00, 0xC0),   // DEC: zero
+            (0x04, 0x01, true, 0x02, 0x10),    // INC: C preserved
+        ];
+
+        for (opcode, value, carry, expected_b, expected_f) in cases {
+            let mut cpu = Cpu::default();
+
+            cpu.pc = 0xC000;
+            cpu.bus.write_byte(0xC000, opcode);
+
+            cpu.reg.set_reg(u3::new(2), value); // B
+            cpu.reg.flags.c = carry;
+            cpu.reg.update_flag_reg();
+
+            assert!(cpu.step().is_ok(), "Failed opcode {opcode:#04X}");
+
+            assert_eq!(
+                cpu.reg.get_reg(u3::new(2)),
+                expected_b,
+                "Wrong B for opcode {opcode:#04X}"
+            );
+
+            assert_eq!(
+                cpu.reg.get_reg(u3::new(1)),
+                expected_f,
+                "Wrong F for opcode {opcode:#04X}"
+            );
+
+            assert_eq!(cpu.pc, 0xC001);
+        }
+    }
+
+    #[test]
+    fn test_inc_dec_hl_read_errors() {
+        use ux::u3;
+
+        for opcode in [0x34u8, 0x35] {
+            let mut cpu = Cpu::default();
+
+            cpu.pc = 0xC000;
+            cpu.bus.write_byte(0xC000, opcode);
+
+            // Unimplemented VRAM.
+            cpu.reg.set_pair(u3::new(6), 0x8000);
+            cpu.reg.flags.c = true;
+            cpu.reg.update_flag_reg();
+
+            let f_before = cpu.reg.get_reg(u3::new(1));
+
+            assert_eq!(
+                cpu.step().unwrap_err().kind(),
+                ErrorKind::InvalidData,
+                "Opcode {opcode:#04X}"
+            );
+
+            // Opcode fetch succeeds; operand read fails.
+            assert_eq!(cpu.pc, 0xC001);
+
+            // No changes before the failed read.
+            assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x8000);
+            assert_eq!(cpu.reg.get_reg(u3::new(1)), f_before);
+        }
+    }
+
+    #[test]
+    fn test_inc_dec_hl_write_errors() {
+        use ux::u3;
+
+        for opcode in [0x34u8, 0x35] {
+            let mut cpu = Cpu::default();
+
+            cpu.pc = 0xC000;
+            cpu.bus.write_byte(0xC000, opcode);
+
+            // Cartridge ROM is readable but not writable.
+            cpu.reg.set_pair(u3::new(6), 0x0000);
+
+            let before = cpu
+                .bus
+                .read_byte(0x0000)
+                .expect("Cartridge ROM should be readable");
+
+            assert_eq!(
+                cpu.step().unwrap_err().kind(),
+                ErrorKind::InvalidData,
+                "Opcode {opcode:#04X}"
+            );
+
+            // ROM data must remain unchanged.
+            assert_eq!(cpu.bus.read_byte(0x0000), Some(before));
+            assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x0000);
+            assert_eq!(cpu.pc, 0xC001);
+        }
     }
 }
