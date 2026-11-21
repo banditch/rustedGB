@@ -1,7 +1,9 @@
 use crate::{bus::Bus, reg::Register};
+use std::io::{Error, ErrorKind};
+mod instructor;
 
 #[derive(Debug, Default)]
-struct Cpu {
+pub struct Cpu {
     reg: Register,
     bus: Bus,
     pc: u16,
@@ -9,10 +11,16 @@ struct Cpu {
 }
 
 impl Cpu {
-    fn fetch(&mut self) -> Option<u8> {
-        let byte = self.bus.read_byte(self.pc)?;
+    fn fetch(&mut self) -> Result<u8, Error> {
+        let byte = self
+            .bus
+            .read_byte(self.pc)
+            .ok_or_else(|| Error::new(ErrorKind::UnexpectedEof, "could not fetch next byte"))?;
         self.add_pc(1);
-        return Some(byte);
+        return Ok(byte);
+    }
+    fn step(&mut self) -> Result<(), Error> {
+        instructor::Instructor::decode(self)
     }
 }
 
@@ -39,6 +47,7 @@ impl Cpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ::ux::*;
 
     #[test]
     fn test_cpu_default() {
@@ -172,7 +181,7 @@ mod tests {
         cpu.bus.write_byte(0xC000, 0x42);
         cpu.set_pc(0xC000);
 
-        assert_eq!(cpu.fetch(), Some(0x42));
+        assert_eq!(cpu.fetch().unwrap(), 0x42);
         assert_eq!(cpu.pc, 0xC001);
     }
 
@@ -186,13 +195,13 @@ mod tests {
 
         cpu.set_pc(0xC000);
 
-        assert_eq!(cpu.fetch(), Some(0x12));
+        assert_eq!(cpu.fetch().unwrap(), 0x12);
         assert_eq!(cpu.pc, 0xC001);
 
-        assert_eq!(cpu.fetch(), Some(0x34));
+        assert_eq!(cpu.fetch().unwrap(), 0x34);
         assert_eq!(cpu.pc, 0xC002);
 
-        assert_eq!(cpu.fetch(), Some(0x56));
+        assert_eq!(cpu.fetch().unwrap(), 0x56);
         assert_eq!(cpu.pc, 0xC003);
     }
 
@@ -203,9 +212,9 @@ mod tests {
         // VRAM is not implemented yet.
         cpu.set_pc(0x8000);
 
-        assert_eq!(cpu.fetch(), None);
+        assert_eq!(cpu.fetch().unwrap_err().kind(), ErrorKind::UnexpectedEof);
 
-        // PC must not change if the fetch fails.
+        // PC must not change when fetching fails.
         assert_eq!(cpu.pc, 0x8000);
     }
 
@@ -217,7 +226,7 @@ mod tests {
         cpu.set_pc(0xE123);
 
         // Echo RAM mirrors WRAM.
-        assert_eq!(cpu.fetch(), Some(0xAB));
+        assert_eq!(cpu.fetch().unwrap(), 0xAB);
         assert_eq!(cpu.pc, 0xE124);
     }
 
@@ -230,11 +239,11 @@ mod tests {
 
         cpu.set_pc(0xDFFF);
 
-        assert_eq!(cpu.fetch(), Some(0xAA));
+        assert_eq!(cpu.fetch().unwrap(), 0xAA);
         assert_eq!(cpu.pc, 0xE000);
 
         // E000 is the echo of C000.
-        assert_eq!(cpu.fetch(), Some(0xBB));
+        assert_eq!(cpu.fetch().unwrap(), 0xBB);
         assert_eq!(cpu.pc, 0xE001);
     }
 
@@ -245,11 +254,110 @@ mod tests {
         cpu.bus.write_byte(0xFFFE, 0x77);
         cpu.set_pc(0xFFFE);
 
-        assert_eq!(cpu.fetch(), Some(0x77));
+        assert_eq!(cpu.fetch().unwrap(), 0x77);
         assert_eq!(cpu.pc, 0xFFFF);
 
         // Interrupt Enable register is not implemented yet.
-        assert_eq!(cpu.fetch(), None);
+        assert_eq!(cpu.fetch().unwrap_err().kind(), ErrorKind::UnexpectedEof);
+
         assert_eq!(cpu.pc, 0xFFFF);
+    }
+
+    #[test]
+    fn test_step_ld_b_c() {
+        let mut cpu = Cpu::default();
+
+        cpu.pc = 0xC000;
+        cpu.bus.write_byte(0xC000, 0x41); // LD B,C
+
+        cpu.reg.set_reg(u3::new(2), 0x11); // B
+        cpu.reg.set_reg(u3::new(3), 0x42); // C
+        cpu.reg.set_reg(u3::new(1), 0xB0); // F
+
+        assert!(cpu.step().is_ok());
+
+        assert_eq!(cpu.reg.get_reg(u3::new(2)), 0x42);
+        assert_eq!(cpu.reg.get_reg(u3::new(3)), 0x42);
+        assert_eq!(cpu.reg.get_reg(u3::new(1)), 0xB0);
+        assert_eq!(cpu.pc, 0xC001);
+    }
+
+    #[test]
+    fn test_step_ld_b_hl() {
+        let mut cpu = Cpu::default();
+
+        cpu.pc = 0xC000;
+        cpu.bus.write_byte(0xC000, 0x46); // LD B,(HL)
+
+        cpu.reg.set_pair(u3::new(6), 0xC100);
+        cpu.reg.set_reg(u3::new(1), 0xB0);
+        cpu.bus.write_byte(0xC100, 0xAB);
+
+        assert!(cpu.step().is_ok());
+
+        assert_eq!(cpu.reg.get_reg(u3::new(2)), 0xAB);
+        assert_eq!(cpu.reg.get_pair(u3::new(6)), 0xC100);
+        assert_eq!(cpu.bus.read_byte(0xC100), Some(0xAB));
+        assert_eq!(cpu.reg.get_reg(u3::new(1)), 0xB0);
+        assert_eq!(cpu.pc, 0xC001);
+    }
+
+    #[test]
+    fn test_step_ld_hl_b() {
+        let mut cpu = Cpu::default();
+
+        cpu.pc = 0xC000;
+        cpu.bus.write_byte(0xC000, 0x70); // LD (HL),B
+
+        cpu.reg.set_pair(u3::new(6), 0xC100);
+        cpu.reg.set_reg(u3::new(2), 0xAB);
+        cpu.reg.set_reg(u3::new(1), 0xB0);
+        cpu.bus.write_byte(0xC100, 0x22);
+
+        assert!(cpu.step().is_ok());
+
+        assert_eq!(cpu.bus.read_byte(0xC100), Some(0xAB));
+        assert_eq!(cpu.reg.get_reg(u3::new(2)), 0xAB);
+        assert_eq!(cpu.reg.get_pair(u3::new(6)), 0xC100);
+        assert_eq!(cpu.reg.get_reg(u3::new(1)), 0xB0);
+        assert_eq!(cpu.pc, 0xC001);
+    }
+
+    #[test]
+    fn test_step_ld_a_a() {
+        let mut cpu = Cpu::default();
+
+        cpu.pc = 0xC000;
+        cpu.bus.write_byte(0xC000, 0x7F); // LD A,A
+
+        cpu.reg.set_reg(u3::new(0), 0x55);
+        cpu.reg.set_reg(u3::new(1), 0xB0);
+
+        assert!(cpu.step().is_ok());
+
+        assert_eq!(cpu.reg.get_reg(u3::new(0)), 0x55);
+        assert_eq!(cpu.reg.get_reg(u3::new(1)), 0xB0);
+        assert_eq!(cpu.pc, 0xC001);
+    }
+
+    #[test]
+    fn test_step_halt_not_ld() {
+        let mut cpu = Cpu::default();
+
+        cpu.pc = 0xC000;
+        cpu.bus.write_byte(0xC000, 0x76); // HALT
+
+        // Use a valid HL memory address so an accidental
+        // LD (HL),(HL) implementation would succeed.
+        cpu.reg.set_pair(u3::new(6), 0xC100);
+        cpu.bus.write_byte(0xC100, 0x42);
+
+        // HALT is recognized but not implemented yet.
+        assert!(cpu.step().is_err());
+
+        // It must not behave as LD (HL),(HL).
+        assert_eq!(cpu.bus.read_byte(0xC100), Some(0x42));
+        assert_eq!(cpu.reg.get_pair(u3::new(6)), 0xC100);
+        assert_eq!(cpu.pc, 0xC001);
     }
 }
