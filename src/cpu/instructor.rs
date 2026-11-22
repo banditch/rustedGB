@@ -45,6 +45,9 @@ impl Instructor for Cpu {
             0x17 => rla(self, &byte),
             0x1F => rra(self, &byte),
             0x18 | 0x20 | 0x28 | 0x30 | 0x38 => cjump(self, &byte),
+            0x2F => cpl(self),
+            0x37 => scf(self),
+            0x3F => ccf(self),
             0x01..=0x3F => match byte & 0b11000111 {
                 0b00000001 if byte & 0b00001000 == 0 => immediate_load_16(self, &byte),
                 0b00000001 if byte & 0b00001000 != 0 => add_16(self, &byte),
@@ -152,6 +155,29 @@ fn cjump(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
         }
         _ => unreachable!(),
     }
+    Ok(())
+}
+
+fn cpl(cpu: &mut Cpu) -> Result<(), Error> {
+    cpu.reg.set_reg(u3::new(0), !cpu.reg.get_reg(u3::new(0)));
+    cpu.reg.flags.n = true;
+    cpu.reg.flags.h = true;
+    cpu.reg.update_flag_reg();
+    Ok(())
+}
+
+fn scf(cpu: &mut Cpu) -> Result<(), Error> {
+    cpu.reg.flags.c = true;
+    cpu.reg.flags.n = false;
+    cpu.reg.flags.h = false;
+    cpu.reg.update_flag_reg();
+    Ok(())
+}
+fn ccf(cpu: &mut Cpu) -> Result<(), Error> {
+    cpu.reg.flags.c = !cpu.reg.flags.c;
+    cpu.reg.flags.n = false;
+    cpu.reg.flags.h = false;
+    cpu.reg.update_flag_reg();
     Ok(())
 }
 
@@ -870,6 +896,7 @@ mod tests {
             if matches!(pattern, 0x01 | 0x02 | 0x03 | 0x04 | 0x05 | 0x06)
                 || (pattern == 0x07 && opcode & 0x20 == 0)
                 || matches!(opcode, 0x18 | 0x20 | 0x28 | 0x30 | 0x38)
+                || matches!(opcode, 0x2F | 0x37 | 0x3F)
             {
                 continue;
             }
@@ -1825,7 +1852,7 @@ mod tests {
 
     #[test]
     fn test_other_flag_instructions_not_rotations() {
-        for opcode in [0x27u8, 0x2F, 0x37, 0x3F] {
+        for opcode in [0x27u8] {
             let mut cpu = Cpu::default();
 
             cpu.pc = 0xC000;
@@ -1969,6 +1996,143 @@ mod tests {
             assert_eq!(cpu.pc, 0xFFFF);
             assert_eq!(cpu.reg.get_reg(u3::new(0)), 0x42);
             assert_eq!(cpu.reg.get_reg(u3::new(1)), f_before);
+        }
+    }
+
+    #[test]
+    fn test_all_flag_operations() {
+        use ux::u3;
+
+        for opcode in [0x2Fu8, 0x37, 0x3F] {
+            for a in 0u8..=255 {
+                // All 16 possible Z, N, H, C combinations.
+                for flag_bits in 0u8..16 {
+                    let mut cpu = Cpu::default();
+
+                    cpu.reg.set_reg(u3::new(0), a);
+                    cpu.reg.set_pair(u3::new(2), 0x1234);
+                    cpu.reg.set_pair(u3::new(4), 0x5678);
+                    cpu.reg.set_pair(u3::new(6), 0xC123);
+                    cpu.sp = 0xFFFE;
+
+                    cpu.reg.flags.z = flag_bits & 0b1000 != 0;
+                    cpu.reg.flags.n = flag_bits & 0b0100 != 0;
+                    cpu.reg.flags.h = flag_bits & 0b0010 != 0;
+                    cpu.reg.flags.c = flag_bits & 0b0001 != 0;
+                    cpu.reg.update_flag_reg();
+
+                    let original_f = flag_bits << 4;
+
+                    cpu.pc = 0xC000;
+                    assert_eq!(cpu.bus.write_byte(0xC000, opcode), Some(()));
+                    assert_eq!(cpu.bus.write_byte(0xC123, 0xA5), Some(()));
+
+                    let expected_a = match opcode {
+                        0x2F => !a, // CPL
+                        _ => a,     // SCF and CCF
+                    };
+
+                    let expected_f = match opcode {
+                        // CPL: preserve Z/C, set N/H.
+                        0x2F => (original_f & 0x90) | 0x60,
+
+                        // SCF: preserve Z, set C, clear N/H.
+                        0x37 => (original_f & 0x80) | 0x10,
+
+                        // CCF: preserve Z, toggle C, clear N/H.
+                        0x3F => (original_f & 0x80) | ((original_f ^ 0x10) & 0x10),
+
+                        _ => unreachable!(),
+                    };
+
+                    assert!(
+                        cpu.step().is_ok(),
+                        "Execution failed: opcode={opcode:#04X}, \
+                         A={a:#04X}, F={original_f:#04X}"
+                    );
+
+                    // Accumulator.
+                    assert_eq!(
+                        cpu.reg.get_reg(u3::new(0)),
+                        expected_a,
+                        "Wrong A: opcode={opcode:#04X}, \
+                         A={a:#04X}, F={original_f:#04X}"
+                    );
+
+                    // F register.
+                    assert_eq!(
+                        cpu.reg.get_reg(u3::new(1)),
+                        expected_f,
+                        "Wrong F: opcode={opcode:#04X}, \
+                         A={a:#04X}, F={original_f:#04X}"
+                    );
+
+                    // Boolean flags must agree with F.
+                    assert_eq!(cpu.reg.flags.z, expected_f & 0x80 != 0);
+                    assert_eq!(cpu.reg.flags.n, expected_f & 0x40 != 0);
+                    assert_eq!(cpu.reg.flags.h, expected_f & 0x20 != 0);
+                    assert_eq!(cpu.reg.flags.c, expected_f & 0x10 != 0);
+
+                    // Unrelated registers stay unchanged.
+                    assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1234);
+                    assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x5678);
+                    assert_eq!(cpu.reg.get_pair(u3::new(6)), 0xC123);
+                    assert_eq!(cpu.sp, 0xFFFE);
+
+                    // Memory must not change.
+                    assert_eq!(cpu.bus.read_byte(0xC123), Some(0xA5));
+
+                    // All three instructions are one byte.
+                    assert_eq!(cpu.pc, 0xC001);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_flag_operations_sequence() {
+        use ux::u3;
+
+        let mut cpu = Cpu::default();
+
+        cpu.pc = 0xC000;
+        cpu.reg.set_reg(u3::new(0), 0x55);
+
+        // Initial flags: Z=1, N=1, H=0, C=0.
+        cpu.reg.flags.z = true;
+        cpu.reg.flags.n = true;
+        cpu.reg.flags.h = false;
+        cpu.reg.flags.c = false;
+        cpu.reg.update_flag_reg();
+
+        // SCF -> CCF -> CPL -> CPL
+        let instructions = [
+            (0x37u8, 0x55u8, 0x90u8),
+            (0x3F, 0x55, 0x80),
+            (0x2F, 0xAA, 0xE0),
+            (0x2F, 0x55, 0xE0),
+        ];
+
+        for (i, &(opcode, _, _)) in instructions.iter().enumerate() {
+            assert_eq!(cpu.bus.write_byte(0xC000 + i as u16, opcode), Some(()));
+        }
+
+        for (i, &(_, expected_a, expected_f)) in instructions.iter().enumerate() {
+            assert!(cpu.step().is_ok());
+
+            assert_eq!(
+                cpu.reg.get_reg(u3::new(0)),
+                expected_a,
+                "Wrong A after instruction {i}"
+            );
+
+            assert_eq!(
+                cpu.reg.get_reg(u3::new(1)),
+                expected_f,
+                "Wrong F after instruction {i}"
+            );
+
+            assert_eq!(cpu.pc, 0xC001 + i as u16);
         }
     }
 }
