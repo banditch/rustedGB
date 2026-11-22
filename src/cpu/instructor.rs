@@ -42,6 +42,7 @@ impl Instructor for Cpu {
             0x00 => Ok(()),
             0x01..=0x3F => match byte & 0b11000111 {
                 0b00000001 if byte & 0b00001000 == 0 => immediate_load_16(self, &byte),
+                0b00000001 if byte & 0b00001000 != 0 => add_16(self, &byte),
                 0b00000011 => inc_dec_16(self, &byte),
                 0b00000100 => increse(self, u3::new((byte & 0b000111000) >> 3)),
                 0b00000101 => decrese(self, u3::new((byte & 0b000111000) >> 3)),
@@ -106,10 +107,7 @@ fn inc_dec_16(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
             };
             Ok(())
         }
-        _ => Err(Error::new(
-            ErrorKind::AddrNotAvailable,
-            "incorrect pair selector",
-        )),
+        _ => unreachable!(),
     }
 }
 
@@ -209,11 +207,23 @@ fn immediate_load_16(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
             .reg
             .set_pair(u3::new(2 + 2 * pair), (high as u16) << 8 | low as u16)),
         0b11 => Ok(cpu.sp = (high as u16) << 8 | low as u16),
-        _ => Err(Error::new(
-            ErrorKind::AddrNotAvailable,
-            "incorrect pair selector",
-        )),
+        _ => unreachable!(),
     }
+}
+
+fn add_16(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    let (hl, pair): (u16, u8) = (cpu.reg.get_pair(u3::new(6)), (byte & 0b00110000) >> 4);
+    let src: u16;
+    match pair {
+        0b00..=0b10 => src = cpu.reg.get_pair(u3::new(2 + 2 * pair)),
+        0b11 => src = cpu.sp,
+        _ => unreachable!(),
+    }
+    cpu.reg.flags.n = false;
+    cpu.reg.flags.h = (hl & 0x0FFF) + (src & 0x0FFF) > 0x0FFF;
+    cpu.reg.flags.c = (hl as u32) + (src as u32) > 0xFFFF;
+    cpu.reg.update_flag_reg();
+    Ok(cpu.reg.set_pair(u3::new(6), hl.wrapping_add(src)))
 }
 
 #[cfg(test)]
@@ -730,9 +740,7 @@ mod tests {
             // Skip the eight supported LD r,d8 opcodes.
             let pattern = opcode & 0b1100_0111;
 
-            if matches!(pattern, 0x03 | 0x04 | 0x05 | 0x06)
-                || (pattern == 0x01 && opcode & 0x08 == 0)
-            {
+            if matches!(pattern, 0x01 | 0x03 | 0x04 | 0x05 | 0x06) {
                 continue;
             }
 
@@ -1079,41 +1087,6 @@ mod tests {
     }
 
     #[test]
-    fn test_add_hl_opcodes_not_treated_as_immediate_loads() {
-        use ux::u3;
-
-        // These are ADD HL,rr, not LD rr,d16.
-        for opcode in [0x09u8, 0x19, 0x29, 0x39] {
-            let mut cpu = Cpu::default();
-
-            cpu.pc = 0xC000;
-            cpu.bus.write_byte(0xC000, opcode);
-            cpu.bus.write_byte(0xC001, 0x34);
-            cpu.bus.write_byte(0xC002, 0x12);
-
-            cpu.reg.set_pair(u3::new(2), 0x4567);
-            cpu.reg.set_pair(u3::new(4), 0x89AB);
-            cpu.reg.set_pair(u3::new(6), 0xC123);
-            cpu.sp = 0xFFF0;
-
-            assert_eq!(
-                cpu.step().unwrap_err().kind(),
-                ErrorKind::Unsupported,
-                "Opcode {opcode:#04X} should be unsupported"
-            );
-
-            // Only the opcode was fetched.
-            assert_eq!(cpu.pc, 0xC001);
-
-            // No register pair was overwritten.
-            assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x4567);
-            assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x89AB);
-            assert_eq!(cpu.reg.get_pair(u3::new(6)), 0xC123);
-            assert_eq!(cpu.sp, 0xFFF0);
-        }
-    }
-
-    #[test]
     fn test_16bit_immediate_load_fetch_errors() {
         use ux::u3;
 
@@ -1255,6 +1228,163 @@ mod tests {
 
             // Opcode + low byte + high byte.
             assert_eq!(cpu.pc, 0xC003, "Wrong PC for opcode {opcode:#04X}");
+        }
+    }
+
+    #[test]
+    fn test_all_add_hl_instructions() {
+        use ux::u3;
+
+        for opcode in [0x09u8, 0x19, 0x29, 0x39] {
+            for hl in [0x0000u16, 0x0001, 0x0FFF, 0x1000, 0x7FFF, 0x8000, 0xFFFF] {
+                for source_value in [0x0000u16, 0x0001, 0x000F, 0x1000, 0x8000, 0xFFFF] {
+                    for z_before in [false, true] {
+                        let mut cpu = Cpu::default();
+
+                        cpu.reg.set_pair(u3::new(2), 0x1234);
+                        cpu.reg.set_pair(u3::new(4), 0x5678);
+                        cpu.reg.set_pair(u3::new(6), hl);
+                        cpu.sp = 0xFFFE;
+
+                        // Set the selected source.
+                        match opcode {
+                            0x09 => cpu.reg.set_pair(u3::new(2), source_value),
+                            0x19 => cpu.reg.set_pair(u3::new(4), source_value),
+                            0x29 => {} // Source is HL itself.
+                            0x39 => cpu.sp = source_value,
+                            _ => unreachable!(),
+                        }
+
+                        let bc_before = cpu.reg.get_pair(u3::new(2));
+                        let de_before = cpu.reg.get_pair(u3::new(4));
+                        let sp_before = cpu.sp;
+
+                        let src = match opcode {
+                            0x09 => bc_before,
+                            0x19 => de_before,
+                            0x29 => hl,
+                            0x39 => sp_before,
+                            _ => unreachable!(),
+                        };
+
+                        // Initialize flags with N, H and C set.
+                        // ADD HL must replace these but preserve Z.
+                        cpu.reg.flags.z = z_before;
+                        cpu.reg.flags.n = true;
+                        cpu.reg.flags.h = true;
+                        cpu.reg.flags.c = true;
+                        cpu.reg.update_flag_reg();
+
+                        // Independent reference calculation.
+                        let sum = u32::from(hl) + u32::from(src);
+                        let expected_hl = sum as u16;
+
+                        let half_carry = u32::from(hl & 0x0FFF) + u32::from(src & 0x0FFF) > 0x0FFF;
+
+                        let carry = sum > 0xFFFF;
+
+                        let expected_f = (u8::from(z_before) << 7)
+                            | (u8::from(half_carry) << 5)
+                            | (u8::from(carry) << 4);
+
+                        // Verify memory is never modified.
+                        cpu.bus.write_byte(0xC123, 0xAB);
+
+                        cpu.pc = 0xC000;
+                        cpu.bus.write_byte(0xC000, opcode);
+
+                        assert!(
+                            cpu.step().is_ok(),
+                            "Failed opcode={opcode:#04X}, \
+                             HL={hl:#06X}, src={src:#06X}"
+                        );
+
+                        assert_eq!(
+                            cpu.reg.get_pair(u3::new(6)),
+                            expected_hl,
+                            "Wrong HL: opcode={opcode:#04X}, \
+                             HL={hl:#06X}, src={src:#06X}"
+                        );
+
+                        assert_eq!(
+                            cpu.reg.get_reg(u3::new(1)),
+                            expected_f,
+                            "Wrong flags: opcode={opcode:#04X}, \
+                             HL={hl:#06X}, src={src:#06X}"
+                        );
+
+                        // Source pairs and SP must not change.
+                        assert_eq!(cpu.reg.get_pair(u3::new(2)), bc_before);
+                        assert_eq!(cpu.reg.get_pair(u3::new(4)), de_before);
+                        assert_eq!(cpu.sp, sp_before);
+
+                        // Verify the boolean flag state too.
+                        assert_eq!(cpu.reg.flags.z, z_before);
+                        assert!(!cpu.reg.flags.n);
+                        assert_eq!(cpu.reg.flags.h, half_carry);
+                        assert_eq!(cpu.reg.flags.c, carry);
+
+                        assert_eq!(cpu.bus.read_byte(0xC123), Some(0xAB));
+                        assert_eq!(cpu.pc, 0xC001);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_add_hl_known_flag_cases() {
+        use ux::u3;
+
+        // opcode, initial HL, source, initial Z,
+        // expected HL, expected F
+        let cases: [(u8, u16, u16, bool, u16, u8); 7] = [
+            (0x09, 0x1234, 0x0001, false, 0x1235, 0x00),
+            (0x09, 0x0FFF, 0x0001, true, 0x1000, 0xA0),
+            (0x19, 0xFFFF, 0x0001, false, 0x0000, 0x30),
+            (0x29, 0x8000, 0x8000, true, 0x0000, 0x90),
+            (0x29, 0x0FFF, 0x0FFF, false, 0x1FFE, 0x20),
+            (0x39, 0xFFFF, 0x0001, true, 0x0000, 0xB0),
+            (0x39, 0x1000, 0xF000, false, 0x0000, 0x10),
+        ];
+
+        for (opcode, hl, source, z, expected_hl, expected_f) in cases {
+            let mut cpu = Cpu::default();
+
+            cpu.reg.set_pair(u3::new(6), hl);
+
+            match opcode {
+                0x09 => cpu.reg.set_pair(u3::new(2), source),
+                0x19 => cpu.reg.set_pair(u3::new(4), source),
+                0x29 => {} // HL is both operands.
+                0x39 => cpu.sp = source,
+                _ => unreachable!(),
+            }
+
+            cpu.reg.flags.z = z;
+            cpu.reg.flags.n = true;
+            cpu.reg.flags.h = true;
+            cpu.reg.flags.c = true;
+            cpu.reg.update_flag_reg();
+
+            cpu.pc = 0xC000;
+            cpu.bus.write_byte(0xC000, opcode);
+
+            assert!(cpu.step().is_ok(), "Opcode {opcode:#04X}");
+
+            assert_eq!(
+                cpu.reg.get_pair(u3::new(6)),
+                expected_hl,
+                "Wrong HL for opcode {opcode:#04X}"
+            );
+
+            assert_eq!(
+                cpu.reg.get_reg(u3::new(1)),
+                expected_f,
+                "Wrong F for opcode {opcode:#04X}"
+            );
+
+            assert_eq!(cpu.pc, 0xC001);
         }
     }
 }
