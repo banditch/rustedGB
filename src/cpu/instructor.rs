@@ -43,6 +43,7 @@ impl Instructor for Cpu {
             0x01..=0x3F => match byte & 0b11000111 {
                 0b00000001 if byte & 0b00001000 == 0 => immediate_load_16(self, &byte),
                 0b00000001 if byte & 0b00001000 != 0 => add_16(self, &byte),
+                0b00000010 => indirect_load(self, &byte),
                 0b00000011 => inc_dec_16(self, &byte),
                 0b00000100 => increse(self, u3::new((byte & 0b000111000) >> 3)),
                 0b00000101 => decrese(self, u3::new((byte & 0b000111000) >> 3)),
@@ -62,6 +63,94 @@ impl Instructor for Cpu {
             0x80..=0xBF => arithmetic_unit(self, &byte),
             _ => Err(Error::new(ErrorKind::InvalidData, "instruction not valid")),
         }
+    }
+}
+
+fn immediate_load_16(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    let (low, high): (u8, u8) = (cpu.fetch()?, cpu.fetch()?);
+    let pair: u8 = (byte & 0b00110000) >> 4;
+
+    match pair {
+        0b00..=0b10 => Ok(cpu
+            .reg
+            .set_pair(u3::new(2 + 2 * pair), (high as u16) << 8 | low as u16)),
+        0b11 => Ok(cpu.sp = (high as u16) << 8 | low as u16),
+        _ => unreachable!(),
+    }
+}
+
+fn add_16(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    let (hl, pair): (u16, u8) = (cpu.reg.get_pair(u3::new(6)), (byte & 0b00110000) >> 4);
+    let src: u16;
+    match pair {
+        0b00..=0b10 => src = cpu.reg.get_pair(u3::new(2 + 2 * pair)),
+        0b11 => src = cpu.sp,
+        _ => unreachable!(),
+    }
+    cpu.reg.flags.n = false;
+    cpu.reg.flags.h = (hl & 0x0FFF) + (src & 0x0FFF) > 0x0FFF;
+    cpu.reg.flags.c = (hl as u32) + (src as u32) > 0xFFFF;
+    cpu.reg.update_flag_reg();
+    Ok(cpu.reg.set_pair(u3::new(6), hl.wrapping_add(src)))
+}
+
+fn indirect_load(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    let addr: u16;
+    match (byte & 0xF0) >> 4 {
+        0b00 => addr = cpu.reg.get_pair(u3::new(2)),
+        0b01 => addr = cpu.reg.get_pair(u3::new(4)),
+        0b10 => {
+            addr = cpu.reg.get_pair(u3::new(6));
+            cpu.reg.set_pair(u3::new(6), addr.wrapping_add(1));
+        }
+        0b11 => {
+            addr = cpu.reg.get_pair(u3::new(6));
+            cpu.reg.set_pair(u3::new(6), addr.wrapping_sub(1));
+        }
+        _ => unreachable!(),
+    }
+
+    if (byte & 0x0F) == 0x2 {
+        //MEM = A
+        cpu.bus
+            .write_byte(addr, cpu.reg.get_reg(u3::new(0)))
+            .ok_or(Error::new(
+                ErrorKind::Unsupported,
+                "memory region not suported yet",
+            ))?
+    } else {
+        cpu.reg.set_reg(
+            u3::new(0),
+            cpu.bus.read_byte(addr).ok_or(Error::new(
+                ErrorKind::Unsupported,
+                "memory region not suported yet",
+            ))?,
+        )
+    }
+
+    Ok(())
+}
+
+fn inc_dec_16(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    let (op, pair): (bool, u8) = (((byte & 0b00001000) >> 3) == 0, (byte & 0b00110000) >> 4);
+    match pair {
+        0b00..=0b10 => Ok(cpu.reg.set_pair(
+            u3::new(2 + 2 * pair),
+            if op {
+                cpu.reg.get_pair(u3::new(2 + 2 * pair)).wrapping_add(1)
+            } else {
+                cpu.reg.get_pair(u3::new(2 + 2 * pair)).wrapping_sub(1)
+            },
+        )),
+        0b11 => {
+            cpu.sp = if op {
+                cpu.sp.wrapping_add(1)
+            } else {
+                cpu.sp.wrapping_sub(1)
+            };
+            Ok(())
+        }
+        _ => unreachable!(),
     }
 }
 
@@ -86,29 +175,6 @@ fn decrese(cpu: &mut Cpu, opr: u3) -> Result<(), Error> {
 fn immediate_load(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     let val = cpu.fetch()?;
     write_operand(cpu, u3::new((byte & 0b000111000) >> 3), val)
-}
-
-fn inc_dec_16(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
-    let (op, pair): (bool, u8) = (((byte & 0b00001000) >> 3) == 0, (byte & 0b00110000) >> 4);
-    match pair {
-        0b00..=0b10 => Ok(cpu.reg.set_pair(
-            u3::new(2 + 2 * pair),
-            if op {
-                cpu.reg.get_pair(u3::new(2 + 2 * pair)).wrapping_add(1)
-            } else {
-                cpu.reg.get_pair(u3::new(2 + 2 * pair)).wrapping_sub(1)
-            },
-        )),
-        0b11 => {
-            cpu.sp = if op {
-                cpu.sp.wrapping_add(1)
-            } else {
-                cpu.sp.wrapping_sub(1)
-            };
-            Ok(())
-        }
-        _ => unreachable!(),
-    }
 }
 
 fn load_register(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
@@ -196,34 +262,6 @@ fn arithmetic_unit(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
         0b111 => Ok(comp(cpu, a, src)),
         _ => unreachable!(),
     }
-}
-
-fn immediate_load_16(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
-    let (low, high): (u8, u8) = (cpu.fetch()?, cpu.fetch()?);
-    let pair: u8 = (byte & 0b00110000) >> 4;
-
-    match pair {
-        0b00..=0b10 => Ok(cpu
-            .reg
-            .set_pair(u3::new(2 + 2 * pair), (high as u16) << 8 | low as u16)),
-        0b11 => Ok(cpu.sp = (high as u16) << 8 | low as u16),
-        _ => unreachable!(),
-    }
-}
-
-fn add_16(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
-    let (hl, pair): (u16, u8) = (cpu.reg.get_pair(u3::new(6)), (byte & 0b00110000) >> 4);
-    let src: u16;
-    match pair {
-        0b00..=0b10 => src = cpu.reg.get_pair(u3::new(2 + 2 * pair)),
-        0b11 => src = cpu.sp,
-        _ => unreachable!(),
-    }
-    cpu.reg.flags.n = false;
-    cpu.reg.flags.h = (hl & 0x0FFF) + (src & 0x0FFF) > 0x0FFF;
-    cpu.reg.flags.c = (hl as u32) + (src as u32) > 0xFFFF;
-    cpu.reg.update_flag_reg();
-    Ok(cpu.reg.set_pair(u3::new(6), hl.wrapping_add(src)))
 }
 
 #[cfg(test)]
@@ -740,7 +778,7 @@ mod tests {
             // Skip the eight supported LD r,d8 opcodes.
             let pattern = opcode & 0b1100_0111;
 
-            if matches!(pattern, 0x01 | 0x03 | 0x04 | 0x05 | 0x06) {
+            if matches!(pattern, 0x01 | 0x02 | 0x03 | 0x04 | 0x05 | 0x06) {
                 continue;
             }
 
@@ -1386,5 +1424,221 @@ mod tests {
 
             assert_eq!(cpu.pc, 0xC001);
         }
+    }
+
+    #[test]
+    fn test_all_indirect_load_instructions() {
+        use ux::u3;
+
+        for opcode in [0x02u8, 0x0A, 0x12, 0x1A, 0x22, 0x2A, 0x32, 0x3A] {
+            let mut cpu = Cpu::default();
+
+            cpu.reg.set_pair(u3::new(2), 0xC200); // BC
+            cpu.reg.set_pair(u3::new(4), 0xC300); // DE
+            cpu.reg.set_pair(u3::new(6), 0xC400); // HL
+            cpu.reg.set_reg(u3::new(0), 0xA5); // A
+
+            cpu.reg.flags.z = true;
+            cpu.reg.flags.n = false;
+            cpu.reg.flags.h = true;
+            cpu.reg.flags.c = true;
+            cpu.reg.update_flag_reg();
+
+            let f_before = cpu.reg.get_reg(u3::new(1));
+
+            // Initialize all possible memory targets.
+            for addr in [0xC200, 0xC300, 0xC400] {
+                assert_eq!(cpu.bus.write_byte(addr, 0x3C), Some(()));
+            }
+
+            cpu.pc = 0xC000;
+            assert_eq!(cpu.bus.write_byte(0xC000, opcode), Some(()));
+
+            let target_addr = match opcode >> 4 {
+                0 => 0xC200,
+                1 => 0xC300,
+                2 | 3 => 0xC400,
+                _ => unreachable!(),
+            };
+
+            let is_write = opcode & 0x0F == 0x02;
+
+            let expected_hl = match opcode >> 4 {
+                2 => 0xC401, // HL+
+                3 => 0xC3FF, // HL-
+                _ => 0xC400,
+            };
+
+            assert!(cpu.step().is_ok(), "Failed opcode {opcode:#04X}");
+
+            // Verify accumulator.
+            assert_eq!(
+                cpu.reg.get_reg(u3::new(0)),
+                if is_write { 0xA5 } else { 0x3C },
+                "Wrong A for opcode {opcode:#04X}"
+            );
+
+            // Verify register pairs.
+            assert_eq!(cpu.reg.get_pair(u3::new(2)), 0xC200);
+            assert_eq!(cpu.reg.get_pair(u3::new(4)), 0xC300);
+            assert_eq!(
+                cpu.reg.get_pair(u3::new(6)),
+                expected_hl,
+                "Wrong HL for opcode {opcode:#04X}"
+            );
+
+            // Check all potential target locations.
+            for addr in [0xC200, 0xC300, 0xC400] {
+                let expected = if is_write && addr == target_addr {
+                    0xA5
+                } else {
+                    0x3C
+                };
+
+                assert_eq!(
+                    cpu.bus.read_byte(addr),
+                    Some(expected),
+                    "Wrong memory at {addr:#06X}, opcode {opcode:#04X}"
+                );
+            }
+
+            // Flags must not change.
+            assert_eq!(cpu.reg.get_reg(u3::new(1)), f_before);
+
+            // One-byte instructions.
+            assert_eq!(cpu.pc, 0xC001);
+        }
+    }
+
+    #[test]
+    fn test_indirect_load_hl_wrapping() {
+        use ux::u3;
+
+        // Successful LD A,(HL-) at HL = 0x0000.
+        {
+            let mut cpu = Cpu::default();
+
+            let rom_byte = cpu
+                .bus
+                .read_byte(0x0000)
+                .expect("Default cartridge ROM should be readable");
+
+            cpu.reg.set_pair(u3::new(6), 0x0000);
+
+            cpu.pc = 0xC000;
+            cpu.bus.write_byte(0xC000, 0x3A);
+
+            assert!(cpu.step().is_ok());
+
+            // Read from original address.
+            assert_eq!(cpu.reg.get_reg(u3::new(0)), rom_byte);
+
+            // Then decrement HL with wrapping.
+            assert_eq!(cpu.reg.get_pair(u3::new(6)), 0xFFFF);
+            assert_eq!(cpu.pc, 0xC001);
+        }
+
+        // LD A,(HL+) at HL = 0xFFFF.
+        // The Bus doesn't support 0xFFFF yet.
+        {
+            let mut cpu = Cpu::default();
+
+            cpu.reg.set_pair(u3::new(6), 0xFFFF);
+            cpu.reg.set_reg(u3::new(0), 0x42);
+
+            cpu.pc = 0xC000;
+            cpu.bus.write_byte(0xC000, 0x2A);
+
+            assert_eq!(cpu.step().unwrap_err().kind(), ErrorKind::Unsupported);
+
+            // Your implementation updates HL before the read.
+            assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x0000);
+
+            // Failed read must not change A.
+            assert_eq!(cpu.reg.get_reg(u3::new(0)), 0x42);
+            assert_eq!(cpu.pc, 0xC001);
+        }
+    }
+
+    #[test]
+    fn test_indirect_load_memory_errors() {
+        use ux::u3;
+
+        for opcode in [0x02u8, 0x0A, 0x12, 0x1A, 0x22, 0x2A, 0x32, 0x3A] {
+            let mut cpu = Cpu::default();
+
+            // All address sources point to unsupported VRAM.
+            cpu.reg.set_pair(u3::new(2), 0x8000);
+            cpu.reg.set_pair(u3::new(4), 0x8000);
+            cpu.reg.set_pair(u3::new(6), 0x8000);
+
+            cpu.reg.set_reg(u3::new(0), 0x42);
+
+            cpu.reg.flags.z = true;
+            cpu.reg.flags.c = true;
+            cpu.reg.update_flag_reg();
+
+            let f_before = cpu.reg.get_reg(u3::new(1));
+
+            cpu.pc = 0xC000;
+            cpu.bus.write_byte(0xC000, opcode);
+
+            assert_eq!(
+                cpu.step().unwrap_err().kind(),
+                ErrorKind::Unsupported,
+                "Wrong error for opcode {opcode:#04X}"
+            );
+
+            // A must remain unchanged on failed reads.
+            assert_eq!(cpu.reg.get_reg(u3::new(0)), 0x42);
+
+            // BC and DE never change.
+            assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x8000);
+            assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x8000);
+
+            // HL updates before attempting memory access.
+            let expected_hl = match opcode >> 4 {
+                2 => 0x8001,
+                3 => 0x7FFF,
+                _ => 0x8000,
+            };
+
+            assert_eq!(
+                cpu.reg.get_pair(u3::new(6)),
+                expected_hl,
+                "Wrong HL for opcode {opcode:#04X}"
+            );
+
+            assert_eq!(cpu.reg.get_reg(u3::new(1)), f_before);
+            assert_eq!(cpu.pc, 0xC001);
+        }
+    }
+
+    #[test]
+    fn test_indirect_load_rom_write_error() {
+        use ux::u3;
+
+        let mut cpu = Cpu::default();
+
+        cpu.reg.set_pair(u3::new(2), 0x0000); // BC
+        cpu.reg.set_reg(u3::new(0), 0xAB); // A
+
+        let before = cpu
+            .bus
+            .read_byte(0x0000)
+            .expect("Cartridge ROM should be readable");
+
+        cpu.pc = 0xC000;
+        cpu.bus.write_byte(0xC000, 0x02); // LD (BC),A
+
+        assert_eq!(cpu.step().unwrap_err().kind(), ErrorKind::Unsupported);
+
+        // The ROM must remain unchanged.
+        assert_eq!(cpu.bus.read_byte(0x0000), Some(before));
+
+        // BC and A must remain unchanged.
+        assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x0000);
+        assert_eq!(cpu.reg.get_reg(u3::new(0)), 0xAB);
+        assert_eq!(cpu.pc, 0xC001);
     }
 }
