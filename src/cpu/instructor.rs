@@ -40,6 +40,10 @@ impl Instructor for Cpu {
         let byte = self.fetch()?;
         match byte {
             0x00 => Ok(()),
+            0x07 => rlca(self, &byte),
+            0x0F => rrca(self, &byte),
+            0x17 => rla(self, &byte),
+            0x1F => rra(self, &byte),
             0x01..=0x3F => match byte & 0b11000111 {
                 0b00000001 if byte & 0b00001000 == 0 => immediate_load_16(self, &byte),
                 0b00000001 if byte & 0b00001000 != 0 => add_16(self, &byte),
@@ -64,6 +68,53 @@ impl Instructor for Cpu {
             _ => Err(Error::new(ErrorKind::InvalidData, "instruction not valid")),
         }
     }
+}
+
+fn rlca(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    let a = cpu.reg.get_reg(u3::new(0));
+    let bit = (a >> 7) & 0x01;
+    cpu.reg.set_reg(u3::new(0), a << 1 | bit);
+    cpu.reg.flags.c = bit != 0;
+    cpu.reg.flags.z = false;
+    cpu.reg.flags.n = false;
+    cpu.reg.flags.h = false;
+    cpu.reg.update_flag_reg();
+    Ok(())
+}
+fn rrca(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    let a = cpu.reg.get_reg(u3::new(0));
+    let bit = (a & 0x01) << 7;
+    cpu.reg.set_reg(u3::new(0), a >> 1 | bit);
+    cpu.reg.flags.c = bit != 0;
+    cpu.reg.flags.z = false;
+    cpu.reg.flags.n = false;
+    cpu.reg.flags.h = false;
+    cpu.reg.update_flag_reg();
+    Ok(())
+}
+
+fn rla(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    let a = cpu.reg.get_reg(u3::new(0));
+    let bit = cpu.reg.flags.c as u8;
+    cpu.reg.flags.c = (a >> 7) & 0x01 != 0;
+    cpu.reg.set_reg(u3::new(0), a << 1 | bit);
+    cpu.reg.flags.z = false;
+    cpu.reg.flags.n = false;
+    cpu.reg.flags.h = false;
+    cpu.reg.update_flag_reg();
+    Ok(())
+}
+
+fn rra(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    let a = cpu.reg.get_reg(u3::new(0));
+    let bit = (cpu.reg.flags.c as u8) << 7;
+    cpu.reg.flags.c = (a & 0x01) << 7 != 0;
+    cpu.reg.set_reg(u3::new(0), a >> 1 | bit);
+    cpu.reg.flags.z = false;
+    cpu.reg.flags.n = false;
+    cpu.reg.flags.h = false;
+    cpu.reg.update_flag_reg();
+    Ok(())
 }
 
 fn immediate_load_16(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
@@ -778,7 +829,9 @@ mod tests {
             // Skip the eight supported LD r,d8 opcodes.
             let pattern = opcode & 0b1100_0111;
 
-            if matches!(pattern, 0x01 | 0x02 | 0x03 | 0x04 | 0x05 | 0x06) {
+            if matches!(pattern, 0x01 | 0x02 | 0x03 | 0x04 | 0x05 | 0x06)
+                || (pattern == 0x07 && opcode & 0x20 == 0)
+            {
                 continue;
             }
 
@@ -1640,5 +1693,112 @@ mod tests {
         assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x0000);
         assert_eq!(cpu.reg.get_reg(u3::new(0)), 0xAB);
         assert_eq!(cpu.pc, 0xC001);
+    }
+
+    #[test]
+    fn test_all_accumulator_rotations() {
+        use ux::u3;
+
+        for opcode in [0x07u8, 0x0F, 0x17, 0x1F] {
+            for a in 0u8..=255 {
+                for carry_in in [false, true] {
+                    let mut cpu = Cpu::default();
+
+                    cpu.pc = 0xC000;
+                    cpu.bus.write_byte(0xC000, opcode);
+
+                    cpu.reg.set_reg(u3::new(0), a);
+                    cpu.reg.set_pair(u3::new(2), 0x1234);
+                    cpu.reg.set_pair(u3::new(4), 0x5678);
+                    cpu.reg.set_pair(u3::new(6), 0xC123);
+                    cpu.sp = 0xFFFE;
+
+                    cpu.bus.write_byte(0xC123, 0xA5);
+
+                    // Start with Z, N, H set to ensure
+                    // every rotation clears them.
+                    cpu.reg.flags.z = true;
+                    cpu.reg.flags.n = true;
+                    cpu.reg.flags.h = true;
+                    cpu.reg.flags.c = carry_in;
+                    cpu.reg.update_flag_reg();
+
+                    let incoming = u8::from(carry_in);
+
+                    let expected_a = match opcode {
+                        0x07 => a.rotate_left(1),
+                        0x0F => a.rotate_right(1),
+                        0x17 => (a << 1) | incoming,
+                        0x1F => (a >> 1) | (incoming << 7),
+                        _ => unreachable!(),
+                    };
+
+                    let expected_c = match opcode {
+                        0x07 | 0x17 => a & 0x80 != 0,
+                        0x0F | 0x1F => a & 0x01 != 0,
+                        _ => unreachable!(),
+                    };
+
+                    // Z, N and H must always be cleared.
+                    let expected_f = if expected_c { 0x10 } else { 0x00 };
+
+                    assert!(
+                        cpu.step().is_ok(),
+                        "Failed opcode={opcode:#04X}, \
+                         A={a:#04X}, carry={carry_in}"
+                    );
+
+                    assert_eq!(
+                        cpu.reg.get_reg(u3::new(0)),
+                        expected_a,
+                        "Wrong A: opcode={opcode:#04X}, \
+                         A={a:#04X}, carry={carry_in}"
+                    );
+
+                    assert_eq!(
+                        cpu.reg.get_reg(u3::new(1)),
+                        expected_f,
+                        "Wrong F: opcode={opcode:#04X}, \
+                         A={a:#04X}, carry={carry_in}"
+                    );
+
+                    // Verify boolean flags too.
+                    assert!(!cpu.reg.flags.z);
+                    assert!(!cpu.reg.flags.n);
+                    assert!(!cpu.reg.flags.h);
+                    assert_eq!(cpu.reg.flags.c, expected_c);
+
+                    // All other registers and SP stay unchanged.
+                    assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1234);
+                    assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x5678);
+                    assert_eq!(cpu.reg.get_pair(u3::new(6)), 0xC123);
+                    assert_eq!(cpu.sp, 0xFFFE);
+
+                    // Rotations do not access or modify memory.
+                    assert_eq!(cpu.bus.read_byte(0xC123), Some(0xA5));
+
+                    // One-byte instruction.
+                    assert_eq!(cpu.pc, 0xC001);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_other_flag_instructions_not_rotations() {
+        for opcode in [0x27u8, 0x2F, 0x37, 0x3F] {
+            let mut cpu = Cpu::default();
+
+            cpu.pc = 0xC000;
+            cpu.bus.write_byte(0xC000, opcode);
+
+            assert_eq!(
+                cpu.step().unwrap_err().kind(),
+                ErrorKind::Unsupported,
+                "Opcode {opcode:#04X} should not be a rotation"
+            );
+
+            assert_eq!(cpu.pc, 0xC001);
+        }
     }
 }
