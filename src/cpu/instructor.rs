@@ -41,10 +41,11 @@ impl Instructor for Cpu {
         match byte {
             0x00 => Ok(()),
             0x01..=0x3F => match byte & 0b11000111 {
+                0b00000001 if byte & 0b00001000 == 0 => immediate_load_16(self, &byte),
+                0b00000011 => inc_dec_16(self, &byte),
                 0b00000100 => increse(self, u3::new((byte & 0b000111000) >> 3)),
                 0b00000101 => decrese(self, u3::new((byte & 0b000111000) >> 3)),
                 0b00000110 => immediate_load(self, &byte),
-                0b00000011 => inc_dec_16(self, &byte),
                 _ => Err(Error::new(
                     ErrorKind::Unsupported,
                     "instruction is not suported yet",
@@ -81,6 +82,11 @@ fn decrese(cpu: &mut Cpu, opr: u3) -> Result<(), Error> {
     write_operand(cpu, opr, val.wrapping_sub(1))
 }
 
+fn immediate_load(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    let val = cpu.fetch()?;
+    write_operand(cpu, u3::new((byte & 0b000111000) >> 3), val)
+}
+
 fn inc_dec_16(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     let (op, pair): (bool, u8) = (((byte & 0b00001000) >> 3) == 0, (byte & 0b00110000) >> 4);
     match pair {
@@ -107,79 +113,74 @@ fn inc_dec_16(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     }
 }
 
-fn immediate_load(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
-    let val = cpu.fetch()?;
-    write_operand(cpu, u3::new((byte & 0b000111000) >> 3), val)
-}
-
 fn load_register(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     let val = read_operand(cpu, u3::new(byte & 0b000000111))?;
     write_operand(cpu, u3::new((byte & 0b000111000) >> 3), val)?;
     Ok(())
 }
 
-fn add(cpu: &mut Cpu, areg: u3, a: u8, src: u8, c: u8) -> Result<(), Error> {
-    let res = a.wrapping_add(src.wrapping_add(c));
-    cpu.reg.flags.z = res == 0;
-    cpu.reg.flags.n = false;
-    cpu.reg.flags.h = (a & 0x0F) + (src & 0x0F) + c > 0xF;
-    cpu.reg.flags.c = a as u16 + src as u16 + c as u16 > 0xFF;
-    cpu.reg.update_flag_reg();
-    write_operand(cpu, areg, res)?;
-    Ok(())
-}
-
-fn sub(cpu: &mut Cpu, areg: u3, a: u8, src: u8, c: u8) -> Result<(), Error> {
-    let res = a.wrapping_sub(src).wrapping_sub(c);
-    cpu.reg.flags.z = res == 0;
-    cpu.reg.flags.n = true;
-    cpu.reg.flags.h = (a & 0x0F) < (src & 0x0F) + c;
-    cpu.reg.flags.c = (a as u16) < (src as u16 + c as u16);
-    cpu.reg.update_flag_reg();
-    write_operand(cpu, areg, res)?;
-    Ok(())
-}
-
-fn comp(cpu: &mut Cpu, a: u8, src: u8) {
-    let res = a.wrapping_sub(src);
-    cpu.reg.flags.z = res == 0;
-    cpu.reg.flags.n = true;
-    cpu.reg.flags.h = (a & 0x0F) < (src & 0x0F);
-    cpu.reg.flags.c = a < src;
-    cpu.reg.update_flag_reg();
-}
-
-fn and(cpu: &mut Cpu, areg: u3, a: u8, src: u8) -> Result<(), Error> {
-    let res = a & src;
-    cpu.reg.flags.z = res == 0;
-    cpu.reg.flags.n = false;
-    cpu.reg.flags.h = true;
-    cpu.reg.flags.c = false;
-    cpu.reg.update_flag_reg();
-    write_operand(cpu, areg, res)
-}
-
-fn xor(cpu: &mut Cpu, areg: u3, a: u8, src: u8) -> Result<(), Error> {
-    let res = a ^ src;
-    cpu.reg.flags.z = res == 0;
-    cpu.reg.flags.n = false;
-    cpu.reg.flags.h = false;
-    cpu.reg.flags.c = false;
-    cpu.reg.update_flag_reg();
-    write_operand(cpu, areg, res)
-}
-
-fn or(cpu: &mut Cpu, areg: u3, a: u8, src: u8) -> Result<(), Error> {
-    let res = a | src;
-    cpu.reg.flags.z = res == 0;
-    cpu.reg.flags.n = false;
-    cpu.reg.flags.h = false;
-    cpu.reg.flags.c = false;
-    cpu.reg.update_flag_reg();
-    write_operand(cpu, areg, res)
-}
-
 fn arithmetic_unit(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    fn add(cpu: &mut Cpu, areg: u3, a: u8, src: u8, c: u8) -> Result<(), Error> {
+        let res = a.wrapping_add(src.wrapping_add(c));
+        cpu.reg.flags.z = res == 0;
+        cpu.reg.flags.n = false;
+        cpu.reg.flags.h = (a & 0x0F) + (src & 0x0F) + c > 0xF;
+        cpu.reg.flags.c = a as u16 + src as u16 + c as u16 > 0xFF;
+        cpu.reg.update_flag_reg();
+        write_operand(cpu, areg, res)?;
+        Ok(())
+    }
+
+    fn sub(cpu: &mut Cpu, areg: u3, a: u8, src: u8, c: u8) -> Result<(), Error> {
+        let res = a.wrapping_sub(src).wrapping_sub(c);
+        cpu.reg.flags.z = res == 0;
+        cpu.reg.flags.n = true;
+        cpu.reg.flags.h = (a & 0x0F) < (src & 0x0F) + c;
+        cpu.reg.flags.c = (a as u16) < (src as u16 + c as u16);
+        cpu.reg.update_flag_reg();
+        write_operand(cpu, areg, res)?;
+        Ok(())
+    }
+
+    fn comp(cpu: &mut Cpu, a: u8, src: u8) {
+        let res = a.wrapping_sub(src);
+        cpu.reg.flags.z = res == 0;
+        cpu.reg.flags.n = true;
+        cpu.reg.flags.h = (a & 0x0F) < (src & 0x0F);
+        cpu.reg.flags.c = a < src;
+        cpu.reg.update_flag_reg();
+    }
+
+    fn and(cpu: &mut Cpu, areg: u3, a: u8, src: u8) -> Result<(), Error> {
+        let res = a & src;
+        cpu.reg.flags.z = res == 0;
+        cpu.reg.flags.n = false;
+        cpu.reg.flags.h = true;
+        cpu.reg.flags.c = false;
+        cpu.reg.update_flag_reg();
+        write_operand(cpu, areg, res)
+    }
+
+    fn xor(cpu: &mut Cpu, areg: u3, a: u8, src: u8) -> Result<(), Error> {
+        let res = a ^ src;
+        cpu.reg.flags.z = res == 0;
+        cpu.reg.flags.n = false;
+        cpu.reg.flags.h = false;
+        cpu.reg.flags.c = false;
+        cpu.reg.update_flag_reg();
+        write_operand(cpu, areg, res)
+    }
+
+    fn or(cpu: &mut Cpu, areg: u3, a: u8, src: u8) -> Result<(), Error> {
+        let res = a | src;
+        cpu.reg.flags.z = res == 0;
+        cpu.reg.flags.n = false;
+        cpu.reg.flags.h = false;
+        cpu.reg.flags.c = false;
+        cpu.reg.update_flag_reg();
+        write_operand(cpu, areg, res)
+    }
+
     let (src, areg, a): (u8, u3, u8) = (
         read_operand(cpu, u3::new(byte & 0b000000111))?,
         u3::new(0b111),
@@ -196,6 +197,22 @@ fn arithmetic_unit(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
         0b110 => or(cpu, areg, a, src),
         0b111 => Ok(comp(cpu, a, src)),
         _ => unreachable!(),
+    }
+}
+
+fn immediate_load_16(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    let (low, high): (u8, u8) = (cpu.fetch()?, cpu.fetch()?);
+    let pair: u8 = (byte & 0b00110000) >> 4;
+
+    match pair {
+        0b00..=0b10 => Ok(cpu
+            .reg
+            .set_pair(u3::new(2 + 2 * pair), (high as u16) << 8 | low as u16)),
+        0b11 => Ok(cpu.sp = (high as u16) << 8 | low as u16),
+        _ => Err(Error::new(
+            ErrorKind::AddrNotAvailable,
+            "incorrect pair selector",
+        )),
     }
 }
 
@@ -713,7 +730,9 @@ mod tests {
             // Skip the eight supported LD r,d8 opcodes.
             let pattern = opcode & 0b1100_0111;
 
-            if matches!(pattern, 0x03 | 0x04 | 0x05 | 0x06) {
+            if matches!(pattern, 0x03 | 0x04 | 0x05 | 0x06)
+                || (pattern == 0x01 && opcode & 0x08 == 0)
+            {
                 continue;
             }
 
@@ -1056,6 +1075,186 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn test_add_hl_opcodes_not_treated_as_immediate_loads() {
+        use ux::u3;
+
+        // These are ADD HL,rr, not LD rr,d16.
+        for opcode in [0x09u8, 0x19, 0x29, 0x39] {
+            let mut cpu = Cpu::default();
+
+            cpu.pc = 0xC000;
+            cpu.bus.write_byte(0xC000, opcode);
+            cpu.bus.write_byte(0xC001, 0x34);
+            cpu.bus.write_byte(0xC002, 0x12);
+
+            cpu.reg.set_pair(u3::new(2), 0x4567);
+            cpu.reg.set_pair(u3::new(4), 0x89AB);
+            cpu.reg.set_pair(u3::new(6), 0xC123);
+            cpu.sp = 0xFFF0;
+
+            assert_eq!(
+                cpu.step().unwrap_err().kind(),
+                ErrorKind::Unsupported,
+                "Opcode {opcode:#04X} should be unsupported"
+            );
+
+            // Only the opcode was fetched.
+            assert_eq!(cpu.pc, 0xC001);
+
+            // No register pair was overwritten.
+            assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x4567);
+            assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x89AB);
+            assert_eq!(cpu.reg.get_pair(u3::new(6)), 0xC123);
+            assert_eq!(cpu.sp, 0xFFF0);
+        }
+    }
+
+    #[test]
+    fn test_16bit_immediate_load_fetch_errors() {
+        use ux::u3;
+
+        for opcode in [0x01u8, 0x11, 0x21, 0x31] {
+            // Test both failure positions.
+            for fail_on_high_byte in [false, true] {
+                let mut cpu = Cpu::default();
+
+                cpu.reg.set_pair(u3::new(2), 0x1234);
+                cpu.reg.set_pair(u3::new(4), 0x5678);
+                cpu.reg.set_pair(u3::new(6), 0xC123);
+                cpu.sp = 0xFFFE;
+
+                cpu.reg.flags.z = true;
+                cpu.reg.flags.c = true;
+                cpu.reg.update_flag_reg();
+
+                let original_f = cpu.reg.get_reg(u3::new(1));
+
+                if fail_on_high_byte {
+                    // Opcode at FFFD; low byte at FFFE.
+                    // High byte at FFFF is unavailable.
+                    cpu.pc = 0xFFFD;
+                    cpu.bus.write_byte(0xFFFD, opcode);
+                    cpu.bus.write_byte(0xFFFE, 0xAA);
+                } else {
+                    // Opcode at FFFE.
+                    // Low byte at FFFF is unavailable.
+                    cpu.pc = 0xFFFE;
+                    cpu.bus.write_byte(0xFFFE, opcode);
+                }
+
+                assert_eq!(
+                    cpu.step().unwrap_err().kind(),
+                    ErrorKind::UnexpectedEof,
+                    "Wrong error: opcode {opcode:#04X}, \
+                     high_byte={fail_on_high_byte}"
+                );
+
+                // PC advances for successfully fetched bytes only.
+                assert_eq!(cpu.pc, 0xFFFF);
+
+                // No destination may be modified.
+                assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1234);
+                assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x5678);
+                assert_eq!(cpu.reg.get_pair(u3::new(6)), 0xC123);
+                assert_eq!(cpu.sp, 0xFFFE);
+
+                // Flags remain unchanged.
+                assert_eq!(cpu.reg.get_reg(u3::new(1)), original_f);
+            }
+        }
+    }
+
+    #[test]
+    fn test_all_16bit_immediate_loads() {
+        use ux::u3;
+
+        // (opcode, low byte, high byte, expected value)
+        let cases: [(u8, u8, u8, u16); 4] = [
+            (0x01, 0x34, 0x12, 0x1234), // LD BC,0x1234
+            (0x11, 0xCD, 0xAB, 0xABCD), // LD DE,0xABCD
+            (0x21, 0x23, 0xC1, 0xC123), // LD HL,0xC123
+            (0x31, 0xFE, 0xFF, 0xFFFE), // LD SP,0xFFFE
+        ];
+
+        for (opcode, low, high, expected_value) in cases {
+            let mut cpu = Cpu::default();
+
+            cpu.reg.set_pair(u3::new(2), 0x4567); // BC
+            cpu.reg.set_pair(u3::new(4), 0x89AB); // DE
+            cpu.reg.set_pair(u3::new(6), 0xC123); // HL
+            cpu.sp = 0xFFF0;
+
+            // Set flags and synchronize with F.
+            cpu.reg.flags.z = true;
+            cpu.reg.flags.n = false;
+            cpu.reg.flags.h = true;
+            cpu.reg.flags.c = true;
+            cpu.reg.update_flag_reg();
+
+            let original_pairs = [
+                cpu.reg.get_pair(u3::new(2)),
+                cpu.reg.get_pair(u3::new(4)),
+                cpu.reg.get_pair(u3::new(6)),
+            ];
+            let original_sp = cpu.sp;
+            let original_f = cpu.reg.get_reg(u3::new(1));
+
+            // Verify this instruction doesn't write to (HL).
+            assert_eq!(cpu.bus.write_byte(0xC123, 0x5A), Some(()));
+
+            cpu.pc = 0xC000;
+            assert_eq!(cpu.bus.write_byte(0xC000, opcode), Some(()));
+            assert_eq!(cpu.bus.write_byte(0xC001, low), Some(()));
+            assert_eq!(cpu.bus.write_byte(0xC002, high), Some(()));
+
+            assert!(cpu.step().is_ok(), "Failed opcode {opcode:#04X}");
+
+            let selected_pair = (opcode >> 4) & 0b11;
+
+            // Verify BC, DE, and HL.
+            for i in 0..3 {
+                let index = u3::new(2 + i as u8 * 2);
+
+                let expected = if selected_pair == i as u8 {
+                    expected_value
+                } else {
+                    original_pairs[i]
+                };
+
+                assert_eq!(
+                    cpu.reg.get_pair(index),
+                    expected,
+                    "Wrong pair {i} for opcode {opcode:#04X}"
+                );
+            }
+
+            // Verify SP.
+            assert_eq!(
+                cpu.sp,
+                if selected_pair == 3 {
+                    expected_value
+                } else {
+                    original_sp
+                },
+                "Wrong SP for opcode {opcode:#04X}"
+            );
+
+            // Flags must remain unchanged.
+            assert_eq!(
+                cpu.reg.get_reg(u3::new(1)),
+                original_f,
+                "Flags changed for opcode {opcode:#04X}"
+            );
+
+            // Memory at HL must remain unchanged.
+            assert_eq!(cpu.bus.read_byte(0xC123), Some(0x5A));
+
+            // Opcode + low byte + high byte.
+            assert_eq!(cpu.pc, 0xC003, "Wrong PC for opcode {opcode:#04X}");
         }
     }
 }
