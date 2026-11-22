@@ -40,10 +40,11 @@ impl Instructor for Cpu {
         let byte = self.fetch()?;
         match byte {
             0x00 => Ok(()),
-            0x07 => rlca(self, &byte),
-            0x0F => rrca(self, &byte),
-            0x17 => rla(self, &byte),
-            0x1F => rra(self, &byte),
+            0x07 => rlca(self),
+            0x0F => rrca(self),
+            0x17 => rla(self),
+            0x27 => daa(self),
+            0x1F => rra(self),
             0x18 | 0x20 | 0x28 | 0x30 | 0x38 => cjump(self, &byte),
             0x2F => cpl(self),
             0x37 => scf(self),
@@ -74,7 +75,36 @@ impl Instructor for Cpu {
     }
 }
 
-fn rlca(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+fn daa(cpu: &mut Cpu) -> Result<(), Error> {
+    let (a, mut adj): (u8, u8) = (cpu.reg.get_reg(u3::new(0)), 0x0);
+    if !cpu.reg.flags.n {
+        if (a & 0x0F) > 0x09 || cpu.reg.flags.h {
+            adj += 0x06;
+        }
+        if a > 0x99 || cpu.reg.flags.c {
+            adj += 0x60;
+            cpu.reg.flags.c = true;
+        }
+        cpu.reg.set_reg(u3::new(0), a.wrapping_add(adj));
+        cpu.reg.flags.z = a.wrapping_add(adj) == 0;
+        cpu.reg.flags.h = false;
+    } else {
+        if cpu.reg.flags.h {
+            adj += 0x06;
+        }
+        if cpu.reg.flags.c {
+            adj += 0x60;
+        }
+        cpu.reg.set_reg(u3::new(0), a.wrapping_sub(adj));
+        cpu.reg.flags.z = a.wrapping_sub(adj) == 0;
+        cpu.reg.flags.h = false;
+    }
+    cpu.reg.update_flag_reg();
+
+    Ok(())
+}
+
+fn rlca(cpu: &mut Cpu) -> Result<(), Error> {
     let a = cpu.reg.get_reg(u3::new(0));
     let bit = (a >> 7) & 0x01;
     cpu.reg.set_reg(u3::new(0), a << 1 | bit);
@@ -86,7 +116,7 @@ fn rlca(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     Ok(())
 }
 
-fn rrca(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+fn rrca(cpu: &mut Cpu) -> Result<(), Error> {
     let a = cpu.reg.get_reg(u3::new(0));
     let bit = (a & 0x01) << 7;
     cpu.reg.set_reg(u3::new(0), a >> 1 | bit);
@@ -98,7 +128,7 @@ fn rrca(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     Ok(())
 }
 
-fn rla(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+fn rla(cpu: &mut Cpu) -> Result<(), Error> {
     let a = cpu.reg.get_reg(u3::new(0));
     let bit = cpu.reg.flags.c as u8;
     cpu.reg.flags.c = (a >> 7) & 0x01 != 0;
@@ -110,7 +140,7 @@ fn rla(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     Ok(())
 }
 
-fn rra(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+fn rra(cpu: &mut Cpu) -> Result<(), Error> {
     let a = cpu.reg.get_reg(u3::new(0));
     let bit = (cpu.reg.flags.c as u8) << 7;
     cpu.reg.flags.c = (a & 0x01) << 7 != 0;
@@ -897,6 +927,7 @@ mod tests {
                 || (pattern == 0x07 && opcode & 0x20 == 0)
                 || matches!(opcode, 0x18 | 0x20 | 0x28 | 0x30 | 0x38)
                 || matches!(opcode, 0x2F | 0x37 | 0x3F)
+                || matches!(opcode, 0x27)
             {
                 continue;
             }
@@ -1851,24 +1882,6 @@ mod tests {
     }
 
     #[test]
-    fn test_other_flag_instructions_not_rotations() {
-        for opcode in [0x27u8] {
-            let mut cpu = Cpu::default();
-
-            cpu.pc = 0xC000;
-            cpu.bus.write_byte(0xC000, opcode);
-
-            assert_eq!(
-                cpu.step().unwrap_err().kind(),
-                ErrorKind::Unsupported,
-                "Opcode {opcode:#04X} should not be a rotation"
-            );
-
-            assert_eq!(cpu.pc, 0xC001);
-        }
-    }
-
-    #[test]
     fn test_all_relative_jumps() {
         use ux::u3;
 
@@ -2133,6 +2146,122 @@ mod tests {
             );
 
             assert_eq!(cpu.pc, 0xC001 + i as u16);
+        }
+    }
+
+    #[test]
+    fn test_daa_exhaustive() {
+        use ux::u3;
+
+        for a in 0u8..=255 {
+            for bits in 0u8..16 {
+                let mut cpu = Cpu::default();
+
+                let n = bits & 0b0100 != 0;
+                let h = bits & 0b0010 != 0;
+                let c = bits & 0b0001 != 0;
+
+                cpu.reg.set_reg(u3::new(0), a);
+                cpu.reg.set_pair(u3::new(2), 0x1234);
+                cpu.reg.set_pair(u3::new(4), 0x5678);
+                cpu.reg.set_pair(u3::new(6), 0xC123);
+                cpu.sp = 0xFFFE;
+
+                cpu.reg.flags.z = bits & 0b1000 != 0;
+                cpu.reg.flags.n = n;
+                cpu.reg.flags.h = h;
+                cpu.reg.flags.c = c;
+                cpu.reg.update_flag_reg();
+
+                cpu.pc = 0xC000;
+                assert_eq!(cpu.bus.write_byte(0xC000, 0x27), Some(()));
+                assert_eq!(cpu.bus.write_byte(0xC123, 0xA5), Some(()));
+
+                // Independent expected-value calculation.
+                let low_adjust = h || (!n && (a & 0x0F) > 9);
+                let high_adjust = c || (!n && a > 0x99);
+
+                let adjustment =
+                    (if low_adjust { 0x06u8 } else { 0 }) + (if high_adjust { 0x60u8 } else { 0 });
+
+                let expected_a = if n {
+                    a.wrapping_sub(adjustment)
+                } else {
+                    a.wrapping_add(adjustment)
+                };
+
+                let expected_c = c || (!n && a > 0x99);
+                let expected_f = (if expected_a == 0 { 0x80 } else { 0 })
+                    | (if n { 0x40 } else { 0 })
+                    | (if expected_c { 0x10 } else { 0 });
+
+                assert!(
+                    cpu.step().is_ok(),
+                    "DAA failed for A={a:#04X}, flags={bits:04b}"
+                );
+
+                assert_eq!(
+                    cpu.reg.get_reg(u3::new(0)),
+                    expected_a,
+                    "Wrong A: initial A={a:#04X}, flags={bits:04b}"
+                );
+
+                assert_eq!(
+                    cpu.reg.get_reg(u3::new(1)),
+                    expected_f,
+                    "Wrong F: initial A={a:#04X}, flags={bits:04b}"
+                );
+
+                assert_eq!(cpu.reg.flags.z, expected_a == 0);
+                assert_eq!(cpu.reg.flags.n, n);
+                assert!(!cpu.reg.flags.h);
+                assert_eq!(cpu.reg.flags.c, expected_c);
+
+                // Unrelated CPU state must be preserved.
+                assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1234);
+                assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x5678);
+                assert_eq!(cpu.reg.get_pair(u3::new(6)), 0xC123);
+                assert_eq!(cpu.sp, 0xFFFE);
+                assert_eq!(cpu.bus.read_byte(0xC123), Some(0xA5));
+
+                // DAA is a one-byte instruction.
+                assert_eq!(cpu.pc, 0xC001);
+            }
+        }
+    }
+
+    #[test]
+    fn test_daa_known_results() {
+        use ux::u3;
+
+        // (A before, F before, A after, F after)
+        let cases: [(u8, u8, u8, u8); 6] = [
+            (0x3C, 0x00, 0x42, 0x00), // 15 + 27
+            (0x0A, 0x00, 0x10, 0x00), // Low digit correction
+            (0x9A, 0x00, 0x00, 0x90), // 99 + 1
+            (0x1B, 0x60, 0x15, 0x40), // 42 - 27
+            (0x06, 0x60, 0x00, 0xC0), // Subtraction produces zero
+            (0xFF, 0x70, 0x99, 0x50), // Both subtraction corrections
+        ];
+
+        for (a, f, expected_a, expected_f) in cases {
+            let mut cpu = Cpu::default();
+            cpu.pc = 0xC000;
+
+            cpu.reg.set_reg(u3::new(0), a);
+            cpu.reg.flags.z = f & 0x80 != 0;
+            cpu.reg.flags.n = f & 0x40 != 0;
+            cpu.reg.flags.h = f & 0x20 != 0;
+            cpu.reg.flags.c = f & 0x10 != 0;
+            cpu.reg.update_flag_reg();
+
+            assert_eq!(cpu.bus.write_byte(0xC000, 0x27), Some(()));
+
+            cpu.step().unwrap();
+
+            assert_eq!(cpu.reg.get_reg(u3::new(0)), expected_a);
+            assert_eq!(cpu.reg.get_reg(u3::new(1)), expected_f);
+            assert_eq!(cpu.pc, 0xC001);
         }
     }
 }
