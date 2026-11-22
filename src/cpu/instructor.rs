@@ -44,6 +44,7 @@ impl Instructor for Cpu {
             0x0F => rrca(self, &byte),
             0x17 => rla(self, &byte),
             0x1F => rra(self, &byte),
+            0x18 | 0x20 | 0x28 | 0x30 | 0x38 => cjump(self, &byte),
             0x01..=0x3F => match byte & 0b11000111 {
                 0b00000001 if byte & 0b00001000 == 0 => immediate_load_16(self, &byte),
                 0b00000001 if byte & 0b00001000 != 0 => add_16(self, &byte),
@@ -81,6 +82,7 @@ fn rlca(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     cpu.reg.update_flag_reg();
     Ok(())
 }
+
 fn rrca(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     let a = cpu.reg.get_reg(u3::new(0));
     let bit = (a & 0x01) << 7;
@@ -114,6 +116,42 @@ fn rra(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     cpu.reg.flags.n = false;
     cpu.reg.flags.h = false;
     cpu.reg.update_flag_reg();
+    Ok(())
+}
+
+fn cjump(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    let jmp: i16 = i16::from(cpu.fetch()? as i8);
+    fn jump(cpu: &mut Cpu, jmp: i16) {
+        cpu.pc = if jmp >= 0 {
+            cpu.pc.wrapping_add(jmp.abs() as u16)
+        } else {
+            cpu.pc.wrapping_sub(jmp.abs() as u16)
+        }
+    }
+    match byte {
+        0x18 => jump(cpu, jmp),
+        0x20 => {
+            if !cpu.reg.flags.z {
+                jump(cpu, jmp);
+            }
+        }
+        0x28 => {
+            if cpu.reg.flags.z {
+                jump(cpu, jmp);
+            }
+        }
+        0x30 => {
+            if !cpu.reg.flags.c {
+                jump(cpu, jmp);
+            }
+        }
+        0x38 => {
+            if cpu.reg.flags.c {
+                jump(cpu, jmp);
+            }
+        }
+        _ => unreachable!(),
+    }
     Ok(())
 }
 
@@ -831,6 +869,7 @@ mod tests {
 
             if matches!(pattern, 0x01 | 0x02 | 0x03 | 0x04 | 0x05 | 0x06)
                 || (pattern == 0x07 && opcode & 0x20 == 0)
+                || matches!(opcode, 0x18 | 0x20 | 0x28 | 0x30 | 0x38)
             {
                 continue;
             }
@@ -1799,6 +1838,137 @@ mod tests {
             );
 
             assert_eq!(cpu.pc, 0xC001);
+        }
+    }
+
+    #[test]
+    fn test_all_relative_jumps() {
+        use ux::u3;
+
+        let opcodes = [0x18u8, 0x20, 0x28, 0x30, 0x38];
+
+        for opcode in opcodes {
+            // Every possible signed 8-bit offset.
+            for offset in 0u8..=255 {
+                // Different combinations of Z, N, H, C.
+                for flags in [0x00u8, 0x10, 0x80, 0x90, 0xF0] {
+                    let mut cpu = Cpu::default();
+
+                    cpu.pc = 0xC000;
+                    assert_eq!(cpu.bus.write_byte(0xC000, opcode), Some(()));
+                    assert_eq!(cpu.bus.write_byte(0xC001, offset), Some(()));
+
+                    cpu.reg.set_reg(u3::new(0), 0xA5);
+                    cpu.reg.set_pair(u3::new(2), 0x1234);
+                    cpu.reg.set_pair(u3::new(4), 0x5678);
+                    cpu.reg.set_pair(u3::new(6), 0xC123);
+                    cpu.sp = 0xFFFE;
+
+                    cpu.reg.flags.z = flags & 0x80 != 0;
+                    cpu.reg.flags.n = flags & 0x40 != 0;
+                    cpu.reg.flags.h = flags & 0x20 != 0;
+                    cpu.reg.flags.c = flags & 0x10 != 0;
+                    cpu.reg.update_flag_reg();
+
+                    let z = flags & 0x80 != 0;
+                    let c = flags & 0x10 != 0;
+
+                    let taken = match opcode {
+                        0x18 => true,
+                        0x20 => !z,
+                        0x28 => z,
+                        0x30 => !c,
+                        0x38 => c,
+                        _ => unreachable!(),
+                    };
+
+                    // Calculate expected PC independently.
+                    // The offset is relative to the PC AFTER
+                    // fetching both instruction bytes.
+                    let expected_pc = if taken {
+                        (0xC002i32 + i32::from(offset as i8)).rem_euclid(65536) as u16
+                    } else {
+                        0xC002
+                    };
+
+                    assert!(
+                        cpu.step().is_ok(),
+                        "JR failed: opcode={opcode:#04X}, \
+                         offset={offset:#04X}, flags={flags:#04X}"
+                    );
+
+                    assert_eq!(
+                        cpu.pc, expected_pc,
+                        "Wrong PC: opcode={opcode:#04X}, \
+                         offset={offset:#04X}, flags={flags:#04X}"
+                    );
+
+                    // JR must not modify registers or flags.
+                    assert_eq!(cpu.reg.get_reg(u3::new(0)), 0xA5);
+                    assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1234);
+                    assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x5678);
+                    assert_eq!(cpu.reg.get_pair(u3::new(6)), 0xC123);
+                    assert_eq!(cpu.sp, 0xFFFE);
+                    assert_eq!(cpu.reg.get_reg(u3::new(1)), flags);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_relative_jump_pc_wrapping() {
+        // Execute JR at the final two readable HRAM bytes.
+        // After fetching, PC is 0xFFFF.
+        let cases: [(u8, u16); 4] = [
+            (0x01, 0x0000), // +1, wrap to zero
+            (0x7F, 0x007E), // +127, wrap
+            (0x80, 0xFF7F), // -128
+            (0xFE, 0xFFFD), // -2, jump back to opcode
+        ];
+
+        for (offset, expected_pc) in cases {
+            let mut cpu = Cpu::default();
+
+            cpu.pc = 0xFFFD;
+            assert_eq!(cpu.bus.write_byte(0xFFFD, 0x18), Some(()));
+            assert_eq!(cpu.bus.write_byte(0xFFFE, offset), Some(()));
+
+            assert!(cpu.step().is_ok(), "Offset {offset:#04X}");
+
+            assert_eq!(cpu.pc, expected_pc, "Wrong PC for offset {offset:#04X}");
+        }
+    }
+
+    #[test]
+    fn test_relative_jump_offset_fetch_error() {
+        use ux::u3;
+
+        for opcode in [0x18u8, 0x20, 0x28, 0x30, 0x38] {
+            let mut cpu = Cpu::default();
+
+            // Opcode is readable, but its operand at
+            // 0xFFFF is not supported by the Bus yet.
+            cpu.pc = 0xFFFE;
+            assert_eq!(cpu.bus.write_byte(0xFFFE, opcode), Some(()));
+
+            cpu.reg.set_reg(u3::new(0), 0x42);
+            cpu.reg.flags.z = true;
+            cpu.reg.flags.c = true;
+            cpu.reg.update_flag_reg();
+
+            let f_before = cpu.reg.get_reg(u3::new(1));
+
+            assert_eq!(
+                cpu.step().unwrap_err().kind(),
+                ErrorKind::UnexpectedEof,
+                "Wrong error for opcode {opcode:#04X}"
+            );
+
+            // The offset must be fetched even when
+            // the jump condition would be false.
+            assert_eq!(cpu.pc, 0xFFFF);
+            assert_eq!(cpu.reg.get_reg(u3::new(0)), 0x42);
+            assert_eq!(cpu.reg.get_reg(u3::new(1)), f_before);
         }
     }
 }
