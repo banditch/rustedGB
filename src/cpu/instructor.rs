@@ -44,6 +44,7 @@ impl Instructor for Cpu {
                 0b00000100 => increse(self, u3::new((byte & 0b000111000) >> 3)),
                 0b00000101 => decrese(self, u3::new((byte & 0b000111000) >> 3)),
                 0b00000110 => immediate_load(self, &byte),
+                0b00000011 => inc_dec_16(self, &byte),
                 _ => Err(Error::new(
                     ErrorKind::Unsupported,
                     "instruction is not suported yet",
@@ -78,6 +79,32 @@ fn decrese(cpu: &mut Cpu, opr: u3) -> Result<(), Error> {
     cpu.reg.flags.h = (val & 0x0F) == 0x00;
     cpu.reg.update_flag_reg();
     write_operand(cpu, opr, val.wrapping_sub(1))
+}
+
+fn inc_dec_16(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    let (op, pair): (bool, u8) = (((byte & 0b00001000) >> 3) == 0, (byte & 0b00110000) >> 4);
+    match pair {
+        0b00..=0b10 => Ok(cpu.reg.set_pair(
+            u3::new(2 + 2 * pair),
+            if op {
+                cpu.reg.get_pair(u3::new(2 + 2 * pair)).wrapping_add(1)
+            } else {
+                cpu.reg.get_pair(u3::new(2 + 2 * pair)).wrapping_sub(1)
+            },
+        )),
+        0b11 => {
+            cpu.sp = if op {
+                cpu.sp.wrapping_add(1)
+            } else {
+                cpu.sp.wrapping_sub(1)
+            };
+            Ok(())
+        }
+        _ => Err(Error::new(
+            ErrorKind::AddrNotAvailable,
+            "incorrect pair selector",
+        )),
+    }
 }
 
 fn immediate_load(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
@@ -686,7 +713,7 @@ mod tests {
             // Skip the eight supported LD r,d8 opcodes.
             let pattern = opcode & 0b1100_0111;
 
-            if matches!(pattern, 0x04 | 0x05 | 0x06) {
+            if matches!(pattern, 0x03 | 0x04 | 0x05 | 0x06) {
                 continue;
             }
 
@@ -920,6 +947,115 @@ mod tests {
             assert_eq!(cpu.bus.read_byte(0x0000), Some(before));
             assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x0000);
             assert_eq!(cpu.pc, 0xC001);
+        }
+    }
+
+    #[test]
+    fn test_all_16bit_inc_dec_instructions() {
+        use ux::u3;
+
+        // Pair codes: 0=BC, 1=DE, 2=HL, 3=SP
+        for pair_code in 0u8..4 {
+            for decrement in [false, true] {
+                let opcode = (pair_code << 4) | if decrement { 0x0B } else { 0x03 };
+
+                for value in [
+                    0x0000u16, 0x0001, 0x00FF, 0x0100, 0x0FFF, 0x1000, 0x12FF, 0xFFFF,
+                ] {
+                    // Verify flags are preserved for different
+                    // initial combinations.
+                    for flags in [0x00u8, 0x10, 0xA0, 0xF0] {
+                        let mut cpu = Cpu::default();
+
+                        cpu.reg.set_pair(u3::new(2), 0x1234); // BC
+                        cpu.reg.set_pair(u3::new(4), 0x5678); // DE
+                        cpu.reg.set_pair(u3::new(6), 0xC123); // HL
+                        cpu.sp = 0xFFFE;
+
+                        cpu.reg.flags.z = flags & 0x80 != 0;
+                        cpu.reg.flags.n = flags & 0x40 != 0;
+                        cpu.reg.flags.h = flags & 0x20 != 0;
+                        cpu.reg.flags.c = flags & 0x10 != 0;
+                        cpu.reg.update_flag_reg();
+
+                        // Set the selected pair to the test value.
+                        if pair_code == 3 {
+                            cpu.sp = value;
+                        } else {
+                            let index = 2 + pair_code * 2;
+                            cpu.reg.set_pair(u3::new(index), value);
+                        }
+
+                        let before_pairs = [
+                            cpu.reg.get_pair(u3::new(2)),
+                            cpu.reg.get_pair(u3::new(4)),
+                            cpu.reg.get_pair(u3::new(6)),
+                        ];
+                        let before_sp = cpu.sp;
+
+                        // Check that changing HL itself does not
+                        // modify memory at the address it contains.
+                        cpu.bus.write_byte(0xC123, 0xAB);
+
+                        cpu.pc = 0xC000;
+                        cpu.bus.write_byte(0xC000, opcode);
+
+                        let result = if decrement {
+                            value.wrapping_sub(1)
+                        } else {
+                            value.wrapping_add(1)
+                        };
+
+                        assert!(
+                            cpu.step().is_ok(),
+                            "Failed opcode={opcode:#04X}, \
+                             value={value:#06X}"
+                        );
+
+                        // Verify BC, DE, and HL.
+                        for i in 0..3 {
+                            let expected = if pair_code == i as u8 {
+                                result
+                            } else {
+                                before_pairs[i]
+                            };
+
+                            let index = u3::new(2 + i as u8 * 2);
+
+                            assert_eq!(
+                                cpu.reg.get_pair(index),
+                                expected,
+                                "Wrong pair {i}: opcode={opcode:#04X}, \
+                                 value={value:#06X}"
+                            );
+                        }
+
+                        // Verify SP.
+                        assert_eq!(
+                            cpu.sp,
+                            if pair_code == 3 { result } else { before_sp },
+                            "Wrong SP: opcode={opcode:#04X}"
+                        );
+
+                        // 16-bit INC/DEC must preserve every flag.
+                        assert_eq!(
+                            cpu.reg.get_reg(u3::new(1)),
+                            flags,
+                            "Flags changed: opcode={opcode:#04X}"
+                        );
+
+                        // No memory modification, even for INC HL.
+                        assert_eq!(
+                            cpu.bus.read_byte(0xC123),
+                            Some(0xAB),
+                            "Memory changed: opcode={opcode:#04X}"
+                        );
+
+                        // Every instruction is one byte.
+                        assert_eq!(cpu.pc, 0xC001, "Wrong PC: opcode={opcode:#04X}");
+                    }
+                }
+            }
         }
     }
 }
