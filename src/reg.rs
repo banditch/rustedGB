@@ -60,10 +60,10 @@ impl Register {
 
     pub fn update_flags(&mut self) {
         let f = self.get_reg(u3::new(1));
-        self.flags.z = f & 0b1000 != 0;
-        self.flags.n = f & 0b0100 != 0;
-        self.flags.h = f & 0b0010 != 0;
-        self.flags.c = f & 0b0001 != 0;
+        self.flags.z = f & 0b10000000 != 0;
+        self.flags.n = f & 0b01000000 != 0;
+        self.flags.h = f & 0b00100000 != 0;
+        self.flags.c = f & 0b00010000 != 0;
     }
 
     pub fn update_flag_reg(&mut self) {

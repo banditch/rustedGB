@@ -70,6 +70,7 @@ impl Instructor for Cpu {
                 }
             }
             0x80..=0xBF => arithmetic_unit(self, &byte),
+            0xC1..=0xF5 if (byte & 0xCB) == 0xC1 => stack_op(self, &byte),
             _ => Err(Error::new(ErrorKind::InvalidData, "instruction not valid")),
         }
     }
@@ -203,6 +204,7 @@ fn scf(cpu: &mut Cpu) -> Result<(), Error> {
     cpu.reg.update_flag_reg();
     Ok(())
 }
+
 fn ccf(cpu: &mut Cpu) -> Result<(), Error> {
     cpu.reg.flags.c = !cpu.reg.flags.c;
     cpu.reg.flags.n = false;
@@ -407,6 +409,78 @@ fn arithmetic_unit(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
         0b111 => Ok(comp(cpu, a, src)),
         _ => unreachable!(),
     }
+}
+
+fn stack_op(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    fn push(cpu: &mut Cpu, reg: u3) -> Result<(), Error> {
+        cpu.sp = cpu.sp.wrapping_sub(1);
+        cpu.bus
+            .write_byte(cpu.sp, cpu.reg.get_reg(reg))
+            .ok_or(Error::new(
+                ErrorKind::Unsupported,
+                "memory region not suported yet",
+            ))?;
+        cpu.sp = cpu.sp.wrapping_sub(1);
+        cpu.bus
+            .write_byte(cpu.sp, cpu.reg.get_reg(reg + u3::new(1)))
+            .ok_or(Error::new(
+                ErrorKind::Unsupported,
+                "memory region not suported yet",
+            ))?;
+
+        Ok(())
+    }
+    fn pop(cpu: &mut Cpu, reg: u3) -> Result<(), Error> {
+        let mut byte: u16 = 0x0;
+        byte |= cpu.bus.read_byte(cpu.sp).ok_or(Error::new(
+            ErrorKind::Unsupported,
+            "memory region not suported yet",
+        ))? as u16;
+        cpu.sp = cpu.sp.wrapping_add(1);
+        byte |= (cpu.bus.read_byte(cpu.sp).ok_or(Error::new(
+            ErrorKind::Unsupported,
+            "memory region not suported yet",
+        ))? as u16)
+            << 8;
+        cpu.sp = cpu.sp.wrapping_add(1);
+        cpu.reg.set_pair(reg, byte);
+        cpu.reg.update_flags();
+        Ok(())
+    }
+
+    let (pair, op): (u8, u8) = ((byte & 0x30) >> 4, (byte & 0x04) >> 2);
+    match pair {
+        0b00 => {
+            if op == 0 {
+                pop(cpu, u3::new(2))?;
+            } else {
+                push(cpu, u3::new(2))?;
+            }
+        }
+        0b01 => {
+            if op == 0 {
+                pop(cpu, u3::new(4))?;
+            } else {
+                push(cpu, u3::new(4))?;
+            }
+        }
+        0b10 => {
+            if op == 0 {
+                pop(cpu, u3::new(6))?;
+            } else {
+                push(cpu, u3::new(6))?;
+            }
+        }
+        0b11 => {
+            if op == 0 {
+                pop(cpu, u3::new(0))?;
+            } else {
+                push(cpu, u3::new(0))?;
+            }
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2262,6 +2336,308 @@ mod tests {
             assert_eq!(cpu.reg.get_reg(u3::new(0)), expected_a);
             assert_eq!(cpu.reg.get_reg(u3::new(1)), expected_f);
             assert_eq!(cpu.pc, 0xC001);
+        }
+    }
+
+    #[test]
+    fn test_push_all_pairs() {
+        use ux::u3;
+
+        for (opcode, reg) in [
+            (0xC5u8, 2u8), // PUSH BC
+            (0xD5, 4),     // PUSH DE
+            (0xE5, 6),     // PUSH HL
+            (0xF5, 0),     // PUSH AF
+        ] {
+            for flag_bits in 0u8..16 {
+                let mut cpu = Cpu::default();
+
+                cpu.pc = 0xC100;
+                cpu.sp = 0xD000;
+
+                cpu.reg.set_reg(u3::new(0), 0xA5);
+                cpu.reg.set_pair(u3::new(2), 0x1234);
+                cpu.reg.set_pair(u3::new(4), 0x5678);
+                cpu.reg.set_pair(u3::new(6), 0x9ABC);
+
+                cpu.reg.flags.z = flag_bits & 0b1000 != 0;
+                cpu.reg.flags.n = flag_bits & 0b0100 != 0;
+                cpu.reg.flags.h = flag_bits & 0b0010 != 0;
+                cpu.reg.flags.c = flag_bits & 0b0001 != 0;
+                cpu.reg.update_flag_reg();
+
+                let original_pairs = [
+                    cpu.reg.get_pair(u3::new(0)),
+                    cpu.reg.get_pair(u3::new(2)),
+                    cpu.reg.get_pair(u3::new(4)),
+                    cpu.reg.get_pair(u3::new(6)),
+                ];
+
+                let value = cpu.reg.get_pair(u3::new(reg));
+
+                assert_eq!(cpu.bus.write_byte(0xC100, opcode), Some(()));
+
+                cpu.step().unwrap();
+
+                assert_eq!(cpu.pc, 0xC101);
+                assert_eq!(cpu.sp, 0xCFFE);
+
+                // Low byte at lower address.
+                assert_eq!(cpu.bus.read_byte(0xCFFE), Some(value as u8));
+
+                // High byte at higher address.
+                assert_eq!(cpu.bus.read_byte(0xCFFF), Some((value >> 8) as u8));
+
+                // PUSH must not modify registers or flags.
+                for (i, index) in [0u8, 2, 4, 6].into_iter().enumerate() {
+                    assert_eq!(
+                        cpu.reg.get_pair(u3::new(index)),
+                        original_pairs[i],
+                        "PUSH {opcode:#04X}, flags={flag_bits:04b}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_pop_all_pairs() {
+        use ux::u3;
+
+        for (opcode, reg) in [
+            (0xC1u8, 2u8), // POP BC
+            (0xD1, 4),     // POP DE
+            (0xE1, 6),     // POP HL
+            (0xF1, 0),     // POP AF
+        ] {
+            for value in [0x0000u16, 0x1234, 0xABCD, 0xFF0F, 0xFFFF] {
+                for flag_bits in 0u8..16 {
+                    let mut cpu = Cpu::default();
+
+                    cpu.pc = 0xC100;
+                    cpu.sp = 0xD000;
+
+                    cpu.reg.set_reg(u3::new(0), 0xA5);
+                    cpu.reg.set_pair(u3::new(2), 0x1122);
+                    cpu.reg.set_pair(u3::new(4), 0x3344);
+                    cpu.reg.set_pair(u3::new(6), 0x5566);
+
+                    cpu.reg.flags.z = flag_bits & 0b1000 != 0;
+                    cpu.reg.flags.n = flag_bits & 0b0100 != 0;
+                    cpu.reg.flags.h = flag_bits & 0b0010 != 0;
+                    cpu.reg.flags.c = flag_bits & 0b0001 != 0;
+                    cpu.reg.update_flag_reg();
+
+                    let original_f = cpu.reg.get_reg(u3::new(1));
+
+                    let before = [
+                        cpu.reg.get_pair(u3::new(0)),
+                        cpu.reg.get_pair(u3::new(2)),
+                        cpu.reg.get_pair(u3::new(4)),
+                        cpu.reg.get_pair(u3::new(6)),
+                    ];
+
+                    assert_eq!(cpu.bus.write_byte(0xC100, opcode), Some(()));
+                    assert_eq!(cpu.bus.write_byte(0xD000, value as u8), Some(()));
+                    assert_eq!(cpu.bus.write_byte(0xD001, (value >> 8) as u8), Some(()));
+
+                    cpu.step().unwrap();
+
+                    let expected_value = if reg == 0 {
+                        // POP AF discards F's low nibble.
+                        value & 0xFFF0
+                    } else {
+                        value
+                    };
+
+                    assert_eq!(
+                        cpu.reg.get_pair(u3::new(reg)),
+                        expected_value,
+                        "POP {opcode:#04X}, value={value:#06X}"
+                    );
+
+                    assert_eq!(cpu.sp, 0xD002);
+                    assert_eq!(cpu.pc, 0xC101);
+
+                    // Other register pairs must remain unchanged.
+                    for (i, index) in [0u8, 2, 4, 6].into_iter().enumerate() {
+                        if index != reg {
+                            assert_eq!(cpu.reg.get_pair(u3::new(index)), before[i]);
+                        }
+                    }
+
+                    let expected_f = if reg == 0 {
+                        (value as u8) & 0xF0
+                    } else {
+                        original_f
+                    };
+
+                    assert_eq!(cpu.reg.get_reg(u3::new(1)), expected_f);
+
+                    // Verify boolean flags, including after POP AF.
+                    assert_eq!(cpu.reg.flags.z, expected_f & 0x80 != 0);
+                    assert_eq!(cpu.reg.flags.n, expected_f & 0x40 != 0);
+                    assert_eq!(cpu.reg.flags.h, expected_f & 0x20 != 0);
+                    assert_eq!(cpu.reg.flags.c, expected_f & 0x10 != 0);
+
+                    // POP must not erase stack memory.
+                    assert_eq!(cpu.bus.read_byte(0xD000), Some(value as u8));
+                    assert_eq!(cpu.bus.read_byte(0xD001), Some((value >> 8) as u8));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_stack_roundtrip() {
+        use ux::u3;
+
+        for (push_op, pop_op, reg) in [
+            (0xC5u8, 0xC1u8, 2u8),
+            (0xD5, 0xD1, 4),
+            (0xE5, 0xE1, 6),
+            (0xF5, 0xF1, 0),
+        ] {
+            let mut cpu = Cpu::default();
+
+            cpu.pc = 0xC100;
+            cpu.sp = 0xD000;
+
+            cpu.reg.set_reg(u3::new(0), 0x77);
+            cpu.reg.set_pair(u3::new(2), 0x1234);
+            cpu.reg.set_pair(u3::new(4), 0x5678);
+            cpu.reg.set_pair(u3::new(6), 0x9ABC);
+
+            cpu.reg.flags.z = true;
+            cpu.reg.flags.n = false;
+            cpu.reg.flags.h = true;
+            cpu.reg.flags.c = true;
+            cpu.reg.update_flag_reg();
+
+            let original = cpu.reg.get_pair(u3::new(reg));
+
+            assert_eq!(cpu.bus.write_byte(0xC100, push_op), Some(()));
+            assert_eq!(cpu.bus.write_byte(0xC101, pop_op), Some(()));
+
+            // PUSH
+            cpu.step().unwrap();
+            assert_eq!(cpu.sp, 0xCFFE);
+
+            // Overwrite source pair to prove POP restores it.
+            cpu.reg.set_pair(u3::new(reg), 0);
+
+            if reg == 0 {
+                cpu.reg.update_flags();
+            }
+
+            // POP
+            cpu.step().unwrap();
+
+            assert_eq!(cpu.reg.get_pair(u3::new(reg)), original);
+            assert_eq!(cpu.sp, 0xD000);
+            assert_eq!(cpu.pc, 0xC102);
+
+            if reg == 0 {
+                // AF flags restored and synchronized.
+                assert!(cpu.reg.flags.z);
+                assert!(!cpu.reg.flags.n);
+                assert!(cpu.reg.flags.h);
+                assert!(cpu.reg.flags.c);
+            }
+        }
+    }
+
+    #[test]
+    fn test_push_memory_errors() {
+        use std::io::ErrorKind;
+        use ux::u3;
+
+        // First write fails, with SP wrapping.
+        {
+            let mut cpu = Cpu::default();
+
+            cpu.pc = 0xC100;
+            cpu.sp = 0x0000;
+            cpu.reg.set_pair(u3::new(2), 0x1234);
+
+            assert_eq!(cpu.bus.write_byte(0xC100, 0xC5), Some(()));
+
+            let error = cpu.step().unwrap_err();
+
+            assert_eq!(error.kind(), ErrorKind::Unsupported);
+            assert_eq!(cpu.pc, 0xC101);
+            assert_eq!(cpu.sp, 0xFFFF);
+            assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1234);
+        }
+
+        // First write succeeds, second write fails.
+        {
+            let mut cpu = Cpu::default();
+
+            cpu.pc = 0xC100;
+            cpu.sp = 0xC001;
+            cpu.reg.set_pair(u3::new(2), 0x1234);
+
+            assert_eq!(cpu.bus.write_byte(0xC100, 0xC5), Some(()));
+
+            let error = cpu.step().unwrap_err();
+
+            assert_eq!(error.kind(), ErrorKind::Unsupported);
+            assert_eq!(cpu.pc, 0xC101);
+            assert_eq!(cpu.sp, 0xBFFF);
+
+            // High byte was already written at 0xC000.
+            assert_eq!(cpu.bus.read_byte(0xC000), Some(0x12));
+
+            assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1234);
+        }
+    }
+
+    #[test]
+    fn test_pop_memory_errors() {
+        use std::io::ErrorKind;
+        use ux::u3;
+
+        for (opcode, reg) in [
+            (0xC1u8, 2u8), // POP BC
+            (0xF1, 0),     // POP AF
+        ] {
+            for second_read_fails in [false, true] {
+                let mut cpu = Cpu::default();
+
+                cpu.pc = 0xC100;
+                cpu.sp = if second_read_fails { 0xFFFE } else { 0xFFFF };
+
+                cpu.reg.set_reg(u3::new(0), 0xA5);
+                cpu.reg.set_pair(u3::new(2), 0x1234);
+
+                cpu.reg.flags.z = true;
+                cpu.reg.flags.n = false;
+                cpu.reg.flags.h = true;
+                cpu.reg.flags.c = false;
+                cpu.reg.update_flag_reg();
+
+                let original_pair = cpu.reg.get_pair(u3::new(reg));
+                let original_f = cpu.reg.get_reg(u3::new(1));
+
+                assert_eq!(cpu.bus.write_byte(0xC100, opcode), Some(()));
+
+                if second_read_fails {
+                    assert_eq!(cpu.bus.write_byte(0xFFFE, 0xFF), Some(()));
+                }
+
+                let error = cpu.step().unwrap_err();
+
+                assert_eq!(error.kind(), ErrorKind::Unsupported);
+
+                assert_eq!(cpu.pc, 0xC101);
+                assert_eq!(cpu.sp, 0xFFFF);
+
+                // Neither POP BC nor POP AF should
+                // modify registers on a failed read.
+                assert_eq!(cpu.reg.get_pair(u3::new(reg)), original_pair);
+                assert_eq!(cpu.reg.get_reg(u3::new(1)), original_f);
+            }
         }
     }
 }
