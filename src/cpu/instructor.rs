@@ -70,6 +70,10 @@ impl Instructor for Cpu {
                 }
             }
             0x80..=0xBF => arithmetic_unit(self, &byte),
+            0xC9 => uncond_ret(self, &byte),
+            0xCD => uncond_call(self, &byte),
+            0xC0..=0xD8 if (byte & 0xE7) == 0xC0 => cond_ret(self, &byte),
+            0xC4..=0xDC if (byte & 0xE7) == 0xC4 => cond_call(self, &byte),
             0xC1..=0xF5 if (byte & 0xCB) == 0xC1 => stack_op(self, &byte),
             _ => Err(Error::new(ErrorKind::InvalidData, "instruction not valid")),
         }
@@ -480,6 +484,122 @@ fn stack_op(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
         }
         _ => unreachable!(),
     }
+    Ok(())
+}
+
+fn uncond_ret(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    let mut byte: u16 = 0x0;
+    byte |= cpu.bus.read_byte(cpu.sp).ok_or(Error::new(
+        ErrorKind::Unsupported,
+        "memory region not suported yet",
+    ))? as u16;
+    cpu.sp = cpu.sp.wrapping_add(1);
+    byte |= (cpu.bus.read_byte(cpu.sp).ok_or(Error::new(
+        ErrorKind::Unsupported,
+        "memory region not suported yet",
+    ))? as u16)
+        << 8;
+    cpu.sp = cpu.sp.wrapping_add(1);
+    cpu.pc = byte;
+    Ok(())
+}
+
+fn uncond_call(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    let (low, high): (u8, u8) = (cpu.fetch()?, cpu.fetch()?);
+
+    cpu.sp = cpu.sp.wrapping_sub(1);
+    cpu.bus
+        .write_byte(cpu.sp, (cpu.pc >> 8) as u8)
+        .ok_or(Error::new(
+            ErrorKind::Unsupported,
+            "memory region not suported yet",
+        ))?;
+    cpu.sp = cpu.sp.wrapping_sub(1);
+    cpu.bus
+        .write_byte(cpu.sp, (cpu.pc & 0xFF) as u8)
+        .ok_or(Error::new(
+            ErrorKind::Unsupported,
+            "memory region not suported yet",
+        ))?;
+
+    cpu.pc = (high as u16) << 8 | low as u16;
+    Ok(())
+}
+
+fn cond_ret(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    let sel = (byte & 0x18) >> 3;
+    match sel {
+        0b00 => {
+            if cpu.reg.flags.z {
+                return Ok(());
+            }
+        }
+        0b01 => {
+            if !cpu.reg.flags.z {
+                return Ok(());
+            }
+        }
+        0b10 => {
+            if cpu.reg.flags.c {
+                return Ok(());
+            }
+        }
+        0b11 => {
+            if !cpu.reg.flags.c {
+                return Ok(());
+            }
+        }
+        _ => unreachable!(),
+    }
+    uncond_ret(cpu, byte)?;
+    Ok(())
+}
+
+fn cond_call(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    let sel = (byte & 0x18) >> 3;
+    let (low, high): (u8, u8) = (cpu.fetch()?, cpu.fetch()?);
+
+    match sel {
+        0b00 => {
+            if cpu.reg.flags.z {
+                return Ok(());
+            }
+        }
+        0b01 => {
+            if !cpu.reg.flags.z {
+                return Ok(());
+            }
+        }
+        0b10 => {
+            if cpu.reg.flags.c {
+                return Ok(());
+            }
+        }
+        0b11 => {
+            if !cpu.reg.flags.c {
+                return Ok(());
+            }
+        }
+        _ => unreachable!(),
+    }
+
+    cpu.sp = cpu.sp.wrapping_sub(1);
+    cpu.bus
+        .write_byte(cpu.sp, (cpu.pc >> 8) as u8)
+        .ok_or(Error::new(
+            ErrorKind::Unsupported,
+            "memory region not suported yet",
+        ))?;
+    cpu.sp = cpu.sp.wrapping_sub(1);
+    cpu.bus
+        .write_byte(cpu.sp, (cpu.pc & 0xFF) as u8)
+        .ok_or(Error::new(
+            ErrorKind::Unsupported,
+            "memory region not suported yet",
+        ))?;
+
+    cpu.pc = (high as u16) << 8 | low as u16;
+
     Ok(())
 }
 
@@ -2639,5 +2759,403 @@ mod tests {
                 assert_eq!(cpu.reg.get_reg(u3::new(1)), original_f);
             }
         }
+    }
+
+    fn expected_call_ret_taken(opcode: u8, z: bool, c: bool) -> bool {
+        match opcode {
+            0xCD | 0xC9 => true,
+            0xC4 | 0xC0 => !z,
+            0xCC | 0xC8 => z,
+            0xD4 | 0xD0 => !c,
+            0xDC | 0xD8 => c,
+            _ => panic!("Unexpected CALL/RET opcode: {opcode:#04X}"),
+        }
+    }
+
+    #[test]
+    fn test_call_all_conditions() {
+        use ux::u3;
+
+        for opcode in [0xCDu8, 0xC4, 0xCC, 0xD4, 0xDC] {
+            // Test all 16 combinations of Z, N, H and C.
+            for bits in 0u8..16 {
+                let mut cpu = Cpu::default();
+                cpu.pc = 0xC1A0;
+                cpu.sp = 0xD000;
+
+                cpu.reg.set_reg(u3::new(0), 0xA5);
+                cpu.reg.set_pair(u3::new(2), 0x1234);
+                cpu.reg.set_pair(u3::new(4), 0x5678);
+                cpu.reg.set_pair(u3::new(6), 0x9ABC);
+
+                let z = bits & 0b1000 != 0;
+                let c = bits & 0b0001 != 0;
+
+                cpu.reg.flags.z = z;
+                cpu.reg.flags.n = bits & 0b0100 != 0;
+                cpu.reg.flags.h = bits & 0b0010 != 0;
+                cpu.reg.flags.c = c;
+                cpu.reg.update_flag_reg();
+
+                let original_af = cpu.reg.get_pair(u3::new(0));
+
+                // CALL 0xC3A7 at 0xC1A0.
+                // Return address must be 0xC1A3.
+                for (address, value) in [
+                    (0xC1A0, opcode),
+                    (0xC1A1, 0xA7),
+                    (0xC1A2, 0xC3),
+                    (0xCFFE, 0x5A),
+                    (0xCFFF, 0xA5),
+                ] {
+                    assert_eq!(cpu.bus.write_byte(address, value), Some(()));
+                }
+
+                let taken = expected_call_ret_taken(opcode, z, c);
+
+                cpu.step().unwrap();
+
+                assert_eq!(
+                    cpu.pc,
+                    if taken { 0xC3A7 } else { 0xC1A3 },
+                    "CALL opcode={opcode:#04X}, flags={bits:04b}"
+                );
+
+                assert_eq!(cpu.sp, if taken { 0xCFFE } else { 0xD000 });
+
+                // If taken, high and low return-address bytes
+                // must be pushed in the correct locations.
+                // If not taken, stack memory must be untouched.
+                assert_eq!(
+                    cpu.bus.read_byte(0xCFFE),
+                    Some(if taken { 0xA3 } else { 0x5A })
+                );
+
+                assert_eq!(
+                    cpu.bus.read_byte(0xCFFF),
+                    Some(if taken { 0xC1 } else { 0xA5 })
+                );
+
+                // CALL never modifies registers or flags.
+                assert_eq!(cpu.reg.get_pair(u3::new(0)), original_af);
+                assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1234);
+                assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x5678);
+                assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x9ABC);
+                assert_eq!(cpu.reg.flags.z, z);
+                assert_eq!(cpu.reg.flags.c, c);
+                assert_eq!(cpu.reg.get_reg(u3::new(1)), bits << 4);
+            }
+        }
+    }
+
+    #[test]
+    fn test_ret_all_conditions() {
+        use ux::u3;
+
+        for opcode in [0xC9u8, 0xC0, 0xC8, 0xD0, 0xD8] {
+            for bits in 0u8..16 {
+                let mut cpu = Cpu::default();
+                cpu.pc = 0xC210;
+
+                let z = bits & 0b1000 != 0;
+                let c = bits & 0b0001 != 0;
+                let taken = expected_call_ret_taken(opcode, z, c);
+
+                // An untaken RET must not read the stack.
+                // Make SP inaccessible to catch incorrect reads.
+                cpu.sp = if taken { 0xD000 } else { 0xFFFF };
+
+                cpu.reg.set_reg(u3::new(0), 0xA5);
+                cpu.reg.set_pair(u3::new(2), 0x1234);
+                cpu.reg.set_pair(u3::new(4), 0x5678);
+                cpu.reg.set_pair(u3::new(6), 0x9ABC);
+
+                cpu.reg.flags.z = z;
+                cpu.reg.flags.n = bits & 0b0100 != 0;
+                cpu.reg.flags.h = bits & 0b0010 != 0;
+                cpu.reg.flags.c = c;
+                cpu.reg.update_flag_reg();
+
+                let original_af = cpu.reg.get_pair(u3::new(0));
+
+                // Return target: 0xC3E7.
+                assert_eq!(cpu.bus.write_byte(0xC210, opcode), Some(()));
+                assert_eq!(cpu.bus.write_byte(0xD000, 0xE7), Some(()));
+                assert_eq!(cpu.bus.write_byte(0xD001, 0xC3), Some(()));
+
+                cpu.step().unwrap();
+
+                assert_eq!(
+                    cpu.pc,
+                    if taken { 0xC3E7 } else { 0xC211 },
+                    "RET opcode={opcode:#04X}, flags={bits:04b}"
+                );
+
+                assert_eq!(cpu.sp, if taken { 0xD002 } else { 0xFFFF });
+
+                // RET never erases stack memory.
+                assert_eq!(cpu.bus.read_byte(0xD000), Some(0xE7));
+                assert_eq!(cpu.bus.read_byte(0xD001), Some(0xC3));
+
+                // All registers and flags must be preserved.
+                assert_eq!(cpu.reg.get_pair(u3::new(0)), original_af);
+                assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1234);
+                assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x5678);
+                assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x9ABC);
+                assert_eq!(cpu.reg.flags.z, z);
+                assert_eq!(cpu.reg.flags.c, c);
+                assert_eq!(cpu.reg.get_reg(u3::new(1)), bits << 4);
+            }
+        }
+    }
+
+    #[test]
+    fn test_call_ret_roundtrips() {
+        use ux::u3;
+
+        // Each conditional CALL and RET is configured to be taken.
+        for (call_op, ret_op, z, c) in [
+            (0xCDu8, 0xC9u8, false, false),
+            (0xC4, 0xC0, false, false),
+            (0xCC, 0xC8, true, false),
+            (0xD4, 0xD0, false, false),
+            (0xDC, 0xD8, false, true),
+        ] {
+            let mut cpu = Cpu::default();
+
+            cpu.pc = 0xC1A0;
+            cpu.sp = 0xD000;
+
+            cpu.reg.flags.z = z;
+            cpu.reg.flags.n = true;
+            cpu.reg.flags.h = true;
+            cpu.reg.flags.c = c;
+            cpu.reg.update_flag_reg();
+
+            let original_f = cpu.reg.get_reg(u3::new(1));
+
+            // At 0xC1A0: CALL 0xC300
+            // At 0xC1A3: NOP
+            // At 0xC300: RET
+            for (address, value) in [
+                (0xC1A0, call_op),
+                (0xC1A1, 0x00),
+                (0xC1A2, 0xC3),
+                (0xC1A3, 0x00),
+                (0xC300, ret_op),
+            ] {
+                assert_eq!(cpu.bus.write_byte(address, value), Some(()));
+            }
+
+            // CALL
+            cpu.step().unwrap();
+
+            assert_eq!(cpu.pc, 0xC300);
+            assert_eq!(cpu.sp, 0xCFFE);
+            assert_eq!(cpu.bus.read_byte(0xCFFE), Some(0xA3));
+            assert_eq!(cpu.bus.read_byte(0xCFFF), Some(0xC1));
+
+            // RET
+            cpu.step().unwrap();
+
+            assert_eq!(cpu.pc, 0xC1A3);
+            assert_eq!(cpu.sp, 0xD000);
+            assert_eq!(cpu.reg.get_reg(u3::new(1)), original_f);
+            assert_eq!(cpu.reg.flags.z, z);
+            assert_eq!(cpu.reg.flags.c, c);
+
+            // Execution must resume after CALL.
+            cpu.step().unwrap(); // NOP
+
+            assert_eq!(cpu.pc, 0xC1A4);
+            assert_eq!(cpu.sp, 0xD000);
+        }
+    }
+
+    #[test]
+    fn test_call_operand_fetch_failures() {
+        use std::io::ErrorKind;
+
+        // Conditional variants are deliberately NOT taken.
+        // They must nevertheless fetch both operand bytes.
+        for (opcode, z, c) in [
+            (0xCDu8, false, false),
+            (0xC4, true, false),
+            (0xCC, false, false),
+            (0xD4, false, true),
+            (0xDC, false, false),
+        ] {
+            for start_pc in [0xFFFEu16, 0xFFFD] {
+                let mut cpu = Cpu::default();
+
+                cpu.pc = start_pc;
+                cpu.sp = 0xD000;
+                cpu.reg.flags.z = z;
+                cpu.reg.flags.c = c;
+                cpu.reg.update_flag_reg();
+
+                let original_f = cpu.reg.get_reg(ux::u3::new(1));
+
+                assert_eq!(cpu.bus.write_byte(start_pc, opcode), Some(()));
+
+                // At 0xFFFE the FIRST operand read fails.
+                // At 0xFFFD the SECOND operand read fails.
+                if start_pc == 0xFFFD {
+                    assert_eq!(cpu.bus.write_byte(0xFFFE, 0x34), Some(()));
+                }
+
+                let error = cpu.step().unwrap_err();
+
+                assert_eq!(
+                    error.kind(),
+                    ErrorKind::UnexpectedEof,
+                    "opcode={opcode:#04X}, PC={start_pc:#06X}"
+                );
+
+                // Only successful fetches advance PC.
+                assert_eq!(cpu.pc, 0xFFFF);
+                assert_eq!(cpu.sp, 0xD000);
+                assert_eq!(cpu.reg.get_reg(ux::u3::new(1)), original_f);
+            }
+        }
+    }
+
+    #[test]
+    fn test_call_ret_stack_memory_errors() {
+        use std::io::ErrorKind;
+        use ux::u3;
+
+        // All CALL variants configured to be taken.
+        for (opcode, z, c) in [
+            (0xCDu8, false, false),
+            (0xC4, false, false),
+            (0xCC, true, false),
+            (0xD4, false, false),
+            (0xDC, false, true),
+        ] {
+            for initial_sp in [0x0000u16, 0xC001] {
+                let mut cpu = Cpu::default();
+
+                cpu.pc = 0xC1A0;
+                cpu.sp = initial_sp;
+
+                cpu.reg.flags.z = z;
+                cpu.reg.flags.c = c;
+                cpu.reg.update_flag_reg();
+
+                let original_f = cpu.reg.get_reg(u3::new(1));
+
+                assert_eq!(cpu.bus.write_byte(0xC1A0, opcode), Some(()));
+                assert_eq!(cpu.bus.write_byte(0xC1A1, 0x34), Some(()));
+                assert_eq!(cpu.bus.write_byte(0xC1A2, 0xC3), Some(()));
+
+                let error = cpu.step().unwrap_err();
+
+                assert_eq!(error.kind(), ErrorKind::Unsupported);
+
+                // The CALL destination is not assigned if
+                // either stack write fails.
+                assert_eq!(cpu.pc, 0xC1A3);
+                assert_eq!(cpu.reg.get_reg(u3::new(1)), original_f);
+
+                if initial_sp == 0x0000 {
+                    // First write fails at 0xFFFF.
+                    assert_eq!(cpu.sp, 0xFFFF);
+                } else {
+                    // First write at 0xC000 succeeds.
+                    // Second write at 0xBFFF fails.
+                    assert_eq!(cpu.sp, 0xBFFF);
+                    assert_eq!(cpu.bus.read_byte(0xC000), Some(0xC1));
+                }
+            }
+        }
+
+        // All RET variants configured to be taken.
+        for (opcode, z, c) in [
+            (0xC9u8, false, false),
+            (0xC0, false, false),
+            (0xC8, true, false),
+            (0xD0, false, false),
+            (0xD8, false, true),
+        ] {
+            for initial_sp in [0xFFFFu16, 0xFFFE] {
+                let mut cpu = Cpu::default();
+
+                cpu.pc = 0xC1A0;
+                cpu.sp = initial_sp;
+
+                cpu.reg.flags.z = z;
+                cpu.reg.flags.c = c;
+                cpu.reg.update_flag_reg();
+
+                let original_f = cpu.reg.get_reg(u3::new(1));
+
+                assert_eq!(cpu.bus.write_byte(0xC1A0, opcode), Some(()));
+
+                if initial_sp == 0xFFFE {
+                    // First read succeeds, second read fails.
+                    assert_eq!(cpu.bus.write_byte(0xFFFE, 0xA7), Some(()));
+                }
+
+                let error = cpu.step().unwrap_err();
+
+                assert_eq!(error.kind(), ErrorKind::Unsupported);
+
+                // PC must not receive a partial return address.
+                assert_eq!(cpu.pc, 0xC1A1);
+                assert_eq!(cpu.sp, 0xFFFF);
+                assert_eq!(cpu.reg.get_reg(u3::new(1)), original_f);
+            }
+        }
+    }
+
+    #[test]
+    fn test_call_ret_boundary_addresses() {
+        // The last three readable HRAM addresses are
+        // 0xFFFC, 0xFFFD and 0xFFFE.
+        //
+        // A CALL there has a return address of 0xFFFF.
+        let mut cpu = Cpu::default();
+
+        cpu.pc = 0xFFFC;
+        cpu.sp = 0xC100;
+
+        for (address, value) in [
+            (0xFFFC, 0xCD), // CALL a16
+            (0xFFFD, 0x00), // Low byte
+            (0xFFFE, 0xC3), // High byte
+            (0xC300, 0xC9), // RET
+        ] {
+            assert_eq!(cpu.bus.write_byte(address, value), Some(()));
+        }
+
+        cpu.step().unwrap();
+
+        assert_eq!(cpu.pc, 0xC300);
+        assert_eq!(cpu.sp, 0xC0FE);
+
+        // Return address 0xFFFF must be saved intact.
+        assert_eq!(cpu.bus.read_byte(0xC0FE), Some(0xFF));
+        assert_eq!(cpu.bus.read_byte(0xC0FF), Some(0xFF));
+
+        cpu.step().unwrap();
+
+        assert_eq!(cpu.pc, 0xFFFF);
+        assert_eq!(cpu.sp, 0xC100);
+
+        // Also verify RET can load address 0x0000.
+        let mut cpu = Cpu::default();
+
+        cpu.pc = 0xC100;
+        cpu.sp = 0xD000;
+
+        assert_eq!(cpu.bus.write_byte(0xC100, 0xC9), Some(()));
+        assert_eq!(cpu.bus.write_byte(0xD000, 0x00), Some(()));
+        assert_eq!(cpu.bus.write_byte(0xD001, 0x00), Some(()));
+
+        cpu.step().unwrap();
+
+        assert_eq!(cpu.pc, 0x0000);
+        assert_eq!(cpu.sp, 0xD002);
     }
 }
