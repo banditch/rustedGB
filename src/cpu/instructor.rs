@@ -72,9 +72,10 @@ impl Instructor for Cpu {
                 }
             }
             0x80..=0xBF => arithmetic_unit(self, &byte),
-            0xC9 => uncond_ret(self, &byte),
-            0xCD => uncond_call(self, &byte),
+            0xC9 => uncond_ret(self),
+            0xCD => uncond_call(self),
             0xC3 => abs_jump(self),
+            0xE0 | 0xF0 | 0xE2 | 0xF2 | 0xEA | 0xFA => mem_trans(self, &byte),
             0xE8 => add_sp(self),
             0xE9 => Ok(self.pc = self.reg.get_pair(u3::new(6))),
             0xF8 => ld_hl_sp(self),
@@ -497,7 +498,7 @@ fn stack_op(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     Ok(())
 }
 
-fn uncond_ret(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+fn uncond_ret(cpu: &mut Cpu) -> Result<(), Error> {
     let mut byte: u16 = 0x0;
     byte |= cpu.bus.read_byte(cpu.sp).ok_or(Error::new(
         ErrorKind::Unsupported,
@@ -514,7 +515,7 @@ fn uncond_ret(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     Ok(())
 }
 
-fn uncond_call(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+fn uncond_call(cpu: &mut Cpu) -> Result<(), Error> {
     let (low, high): (u8, u8) = (cpu.fetch()?, cpu.fetch()?);
 
     cpu.sp = cpu.sp.wrapping_sub(1);
@@ -561,7 +562,7 @@ fn cond_ret(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
         }
         _ => unreachable!(),
     }
-    uncond_ret(cpu, byte)?;
+    uncond_ret(cpu)?;
     Ok(())
 }
 
@@ -788,6 +789,72 @@ fn ld_hl_sp(cpu: &mut Cpu) -> Result<(), Error> {
     cpu.reg.flags.h = ((sp & 0x0F) + (val as u8 & 0x0F) as u16) > 0x0F;
     cpu.reg.flags.c = ((sp & 0xFF) + (val as u8 & 0xFF) as u16) > 0xFF;
     cpu.reg.update_flag_reg();
+    Ok(())
+}
+
+fn mem_trans(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    match byte {
+        0xE0 => {
+            let off = cpu.fetch()?;
+            cpu.bus
+                .write_byte(0xFF00 + off as u16, cpu.reg.get_reg(u3::new(0)))
+                .ok_or(Error::new(
+                    ErrorKind::Unsupported,
+                    "memory region not suported yet",
+                ))?;
+        }
+        0xF0 => {
+            let off = cpu.fetch()?;
+            cpu.reg.set_reg(
+                u3::new(0),
+                cpu.bus.read_byte(0xFF00 + off as u16).ok_or(Error::new(
+                    ErrorKind::Unsupported,
+                    "memory region not suported yet",
+                ))?,
+            );
+        }
+        0xE2 => {
+            let off = cpu.reg.get_reg(u3::new(3));
+            cpu.bus
+                .write_byte(0xFF00 + off as u16, cpu.reg.get_reg(u3::new(0)))
+                .ok_or(Error::new(
+                    ErrorKind::Unsupported,
+                    "memory region not suported yet",
+                ))?;
+        }
+        0xEA => {
+            let (low, high): (u8, u8) = (cpu.fetch()?, cpu.fetch()?);
+            cpu.bus
+                .write_byte((high as u16) << 8 | low as u16, cpu.reg.get_reg(u3::new(0)))
+                .ok_or(Error::new(
+                    ErrorKind::Unsupported,
+                    "memory region not suported yet",
+                ))?;
+        }
+        0xF2 => {
+            let off = cpu.reg.get_reg(u3::new(3));
+            cpu.reg.set_reg(
+                u3::new(0),
+                cpu.bus.read_byte(0xFF00 + off as u16).ok_or(Error::new(
+                    ErrorKind::Unsupported,
+                    "memory region not suported yet",
+                ))?,
+            );
+        }
+        0xFA => {
+            let (low, high): (u8, u8) = (cpu.fetch()?, cpu.fetch()?);
+            cpu.reg.set_reg(
+                u3::new(0),
+                cpu.bus
+                    .read_byte((high as u16) << 8 | low as u16)
+                    .ok_or(Error::new(
+                        ErrorKind::Unsupported,
+                        "memory region not suported yet",
+                    ))?,
+            );
+        }
+        _ => unreachable!(),
+    }
     Ok(())
 }
 
@@ -4390,5 +4457,378 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn set_transfer_test_flags(cpu: &mut Cpu, bits: u8) {
+        cpu.reg.flags.z = bits & 0b1000 != 0;
+        cpu.reg.flags.n = bits & 0b0100 != 0;
+        cpu.reg.flags.h = bits & 0b0010 != 0;
+        cpu.reg.flags.c = bits & 0b0001 != 0;
+        cpu.reg.update_flag_reg();
+    }
+
+    fn assert_transfer_test_flags(cpu: &Cpu, bits: u8) {
+        use ux::u3;
+
+        assert_eq!(cpu.reg.get_reg(u3::new(1)), bits << 4);
+        assert_eq!(cpu.reg.flags.z, bits & 0b1000 != 0);
+        assert_eq!(cpu.reg.flags.n, bits & 0b0100 != 0);
+        assert_eq!(cpu.reg.flags.h, bits & 0b0010 != 0);
+        assert_eq!(cpu.reg.flags.c, bits & 0b0001 != 0);
+    }
+
+    #[test]
+    fn test_ldh_immediate_transfers() {
+        use ux::u3;
+
+        for opcode in [0xE0u8, 0xF0] {
+            let mut cpu = Cpu::default();
+
+            cpu.sp = 0xD000;
+            cpu.reg.set_pair(u3::new(2), 0x1234);
+            cpu.reg.set_pair(u3::new(4), 0x5678);
+            cpu.reg.set_pair(u3::new(6), 0x9ABC);
+
+            assert_eq!(cpu.bus.write_byte(0xC100, opcode), Some(()));
+
+            for offset in 0x80u8..=0xFE {
+                for value in [0x00u8, 0x42, 0x80, 0xFF] {
+                    for flags in 0u8..16 {
+                        cpu.pc = 0xC100;
+
+                        let address = 0xFF00u16 + offset as u16;
+
+                        let initial_a = if opcode == 0xE0 { value } else { 0x5A };
+
+                        cpu.reg.set_reg(u3::new(0), initial_a);
+                        set_transfer_test_flags(&mut cpu, flags);
+
+                        assert_eq!(cpu.bus.write_byte(0xC101, offset), Some(()));
+
+                        // Initialize target memory.
+                        assert_eq!(
+                            cpu.bus
+                                .write_byte(address, if opcode == 0xE0 { 0x33 } else { value }),
+                            Some(())
+                        );
+
+                        cpu.step().unwrap();
+
+                        assert_eq!(
+                            cpu.reg.get_reg(u3::new(0)),
+                            value,
+                            "opcode={opcode:#04X}, offset={offset:#04X}"
+                        );
+
+                        assert_eq!(cpu.bus.read_byte(address), Some(value));
+
+                        assert_eq!(cpu.pc, 0xC102);
+                        assert_eq!(cpu.sp, 0xD000);
+
+                        assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1234);
+                        assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x5678);
+                        assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x9ABC);
+
+                        assert_transfer_test_flags(&cpu, flags);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_ldh_register_c_transfers() {
+        use ux::u3;
+
+        for opcode in [0xE2u8, 0xF2] {
+            let mut cpu = Cpu::default();
+
+            cpu.sp = 0xD000;
+            cpu.reg.set_pair(u3::new(4), 0x5678);
+            cpu.reg.set_pair(u3::new(6), 0x9ABC);
+
+            assert_eq!(cpu.bus.write_byte(0xC100, opcode), Some(()));
+
+            for offset in 0x80u8..=0xFE {
+                for value in [0x00u8, 0x42, 0xFF] {
+                    for flags in 0u8..16 {
+                        cpu.pc = 0xC100;
+
+                        cpu.reg.set_reg(u3::new(2), 0x12); // B
+                        cpu.reg.set_reg(u3::new(3), offset); // C
+                        cpu.reg
+                            .set_reg(u3::new(0), if opcode == 0xE2 { value } else { 0x5A });
+
+                        set_transfer_test_flags(&mut cpu, flags);
+
+                        let address = 0xFF00u16 + offset as u16;
+
+                        assert_eq!(
+                            cpu.bus
+                                .write_byte(address, if opcode == 0xE2 { 0x33 } else { value }),
+                            Some(())
+                        );
+
+                        cpu.step().unwrap();
+
+                        assert_eq!(cpu.reg.get_reg(u3::new(0)), value);
+                        assert_eq!(cpu.bus.read_byte(address), Some(value));
+
+                        // One-byte instruction.
+                        assert_eq!(cpu.pc, 0xC101);
+
+                        // C is an address source, not a destination.
+                        assert_eq!(cpu.reg.get_reg(u3::new(3)), offset);
+                        assert_eq!(cpu.reg.get_reg(u3::new(2)), 0x12);
+
+                        assert_eq!(cpu.sp, 0xD000);
+                        assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x5678);
+                        assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x9ABC);
+
+                        assert_transfer_test_flags(&cpu, flags);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_a16_accumulator_transfers() {
+        use ux::u3;
+
+        let addresses = [0xC234u16, 0xD000, 0xDFFF, 0xE123, 0xFF80, 0xFFFE];
+
+        for opcode in [0xEAu8, 0xFA] {
+            for address in addresses {
+                for value in [0x00u8, 0x42, 0xA5, 0xFF] {
+                    for flags in 0u8..16 {
+                        let mut cpu = Cpu::default();
+
+                        cpu.pc = 0xC100;
+                        cpu.sp = 0xD000;
+
+                        cpu.reg
+                            .set_reg(u3::new(0), if opcode == 0xEA { value } else { 0x5A });
+                        cpu.reg.set_pair(u3::new(2), 0x1234);
+                        cpu.reg.set_pair(u3::new(4), 0x5678);
+                        cpu.reg.set_pair(u3::new(6), 0x9ABC);
+
+                        set_transfer_test_flags(&mut cpu, flags);
+
+                        // Instruction and little-endian address.
+                        assert_eq!(cpu.bus.write_byte(0xC100, opcode), Some(()));
+                        assert_eq!(cpu.bus.write_byte(0xC101, address as u8), Some(()));
+                        assert_eq!(cpu.bus.write_byte(0xC102, (address >> 8) as u8), Some(()));
+
+                        assert_eq!(
+                            cpu.bus
+                                .write_byte(address, if opcode == 0xEA { 0x33 } else { value }),
+                            Some(())
+                        );
+
+                        cpu.step().unwrap();
+
+                        assert_eq!(
+                            cpu.reg.get_reg(u3::new(0)),
+                            value,
+                            "opcode={opcode:#04X}, address={address:#06X}"
+                        );
+
+                        assert_eq!(cpu.bus.read_byte(address), Some(value));
+
+                        assert_eq!(cpu.pc, 0xC103);
+                        assert_eq!(cpu.sp, 0xD000);
+
+                        assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1234);
+                        assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x5678);
+                        assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x9ABC);
+
+                        assert_transfer_test_flags(&cpu, flags);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_memory_transfer_invalid_addresses() {
+        use std::io::ErrorKind;
+        use ux::u3;
+
+        for opcode in [0xE0u8, 0xF0, 0xE2, 0xF2, 0xEA, 0xFA] {
+            let targets = if matches!(opcode, 0xEA | 0xFA) {
+                [0x8000u16, 0xFF00, 0xFFFF]
+            } else {
+                [0xFF00u16, 0xFF7F, 0xFFFF]
+            };
+
+            for address in targets {
+                let mut cpu = Cpu::default();
+
+                cpu.pc = 0xC100;
+                cpu.sp = 0xD000;
+
+                cpu.reg.set_reg(u3::new(0), 0xA5);
+                cpu.reg.set_pair(u3::new(2), 0x1234);
+                cpu.reg.set_pair(u3::new(4), 0x5678);
+                cpu.reg.set_pair(u3::new(6), 0x9ABC);
+
+                set_transfer_test_flags(&mut cpu, 0b1011);
+
+                assert_eq!(cpu.bus.write_byte(0xC100, opcode), Some(()));
+
+                let expected_pc = match opcode {
+                    0xE0 | 0xF0 => {
+                        assert_eq!(cpu.bus.write_byte(0xC101, address as u8), Some(()));
+                        0xC102
+                    }
+                    0xE2 | 0xF2 => {
+                        cpu.reg.set_reg(u3::new(3), address as u8);
+                        0xC101
+                    }
+                    0xEA | 0xFA => {
+                        assert_eq!(cpu.bus.write_byte(0xC101, address as u8), Some(()));
+                        assert_eq!(cpu.bus.write_byte(0xC102, (address >> 8) as u8), Some(()));
+                        0xC103
+                    }
+                    _ => unreachable!(),
+                };
+
+                let original_bc = cpu.reg.get_pair(u3::new(2));
+
+                let error = cpu.step().unwrap_err();
+
+                assert_eq!(
+                    error.kind(),
+                    ErrorKind::Unsupported,
+                    "opcode={opcode:#04X}, address={address:#06X}"
+                );
+
+                assert_eq!(cpu.pc, expected_pc);
+                assert_eq!(cpu.sp, 0xD000);
+
+                // A must not change on failed reads.
+                assert_eq!(cpu.reg.get_reg(u3::new(0)), 0xA5);
+                assert_eq!(cpu.reg.get_pair(u3::new(2)), original_bc);
+                assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x5678);
+                assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x9ABC);
+
+                assert_transfer_test_flags(&cpu, 0b1011);
+            }
+        }
+    }
+
+    #[test]
+    fn test_memory_transfer_operand_fetch_failures() {
+        use std::io::ErrorKind;
+        use ux::u3;
+
+        let cases = [
+            (0xE0u8, 0xFFFEu16),
+            (0xF0, 0xFFFE),
+            (0xEA, 0xFFFE),
+            (0xEA, 0xFFFD),
+            (0xFA, 0xFFFE),
+            (0xFA, 0xFFFD),
+        ];
+
+        for (opcode, start_pc) in cases {
+            let mut cpu = Cpu::default();
+
+            cpu.pc = start_pc;
+            cpu.sp = 0xD000;
+
+            cpu.reg.set_reg(u3::new(0), 0xA5);
+            cpu.reg.set_pair(u3::new(2), 0x1234);
+
+            set_transfer_test_flags(&mut cpu, 0b1011);
+
+            assert_eq!(cpu.bus.write_byte(start_pc, opcode), Some(()));
+
+            if start_pc == 0xFFFD {
+                // First address byte succeeds.
+                // Second address byte at 0xFFFF fails.
+                assert_eq!(cpu.bus.write_byte(0xFFFE, 0x34), Some(()));
+            }
+
+            let error = cpu.step().unwrap_err();
+
+            assert_eq!(
+                error.kind(),
+                ErrorKind::UnexpectedEof,
+                "opcode={opcode:#04X}, start_pc={start_pc:#06X}"
+            );
+
+            assert_eq!(cpu.pc, 0xFFFF);
+            assert_eq!(cpu.sp, 0xD000);
+            assert_eq!(cpu.reg.get_reg(u3::new(0)), 0xA5);
+            assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1234);
+
+            assert_transfer_test_flags(&cpu, 0b1011);
+        }
+    }
+
+    #[test]
+    fn test_memory_transfer_sequence() {
+        use ux::u3;
+
+        let mut cpu = Cpu::default();
+
+        cpu.pc = 0xC100;
+        cpu.sp = 0xD000;
+
+        cpu.reg.set_reg(u3::new(0), 0xA5);
+        cpu.reg.set_reg(u3::new(3), 0x81); // C
+        set_transfer_test_flags(&mut cpu, 0b1011);
+
+        let program: [u8; 18] = [
+            0xE0, 0x80, // LDH (0x80),A
+            0x3E, 0x00, // LD A,0
+            0xF0, 0x80, // LDH A,(0x80)
+            0xE2, // LD (C),A
+            0x3E, 0x00, // LD A,0
+            0xF2, // LD A,(C)
+            0xEA, 0x34, 0xC2, // LD (0xC234),A
+            0x3E, 0x00, // LD A,0
+            0xFA, 0x34, 0xC2, // LD A,(0xC234)
+        ];
+
+        for (i, instruction_byte) in program.iter().enumerate() {
+            assert_eq!(
+                cpu.bus.write_byte(0xC100 + i as u16, *instruction_byte),
+                Some(())
+            );
+        }
+
+        let expected = [
+            (0xC102u16, 0xA5u8),
+            (0xC104, 0x00),
+            (0xC106, 0xA5),
+            (0xC107, 0xA5),
+            (0xC109, 0x00),
+            (0xC10A, 0xA5),
+            (0xC10D, 0xA5),
+            (0xC10F, 0x00),
+            (0xC112, 0xA5),
+        ];
+
+        for (step, (expected_pc, expected_a)) in expected.into_iter().enumerate() {
+            cpu.step().unwrap();
+
+            assert_eq!(cpu.pc, expected_pc, "Wrong PC after step {step}");
+            assert_eq!(
+                cpu.reg.get_reg(u3::new(0)),
+                expected_a,
+                "Wrong A after step {step}"
+            );
+
+            assert_eq!(cpu.sp, 0xD000);
+            assert_transfer_test_flags(&cpu, 0b1011);
+        }
+
+        assert_eq!(cpu.bus.read_byte(0xFF80), Some(0xA5));
+        assert_eq!(cpu.bus.read_byte(0xFF81), Some(0xA5));
+        assert_eq!(cpu.bus.read_byte(0xC234), Some(0xA5));
+        assert_eq!(cpu.reg.get_reg(u3::new(3)), 0x81);
     }
 }
