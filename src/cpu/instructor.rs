@@ -1,9 +1,9 @@
-use super::Cpu;
+use super::{Cpu, cb::cb_prefix};
 use std::io::{Error, ErrorKind};
 
 use ux::*;
 
-pub fn read_operand(cpu: &mut Cpu, opr: u3) -> Result<u8, Error> {
+pub(super) fn read_operand(cpu: &mut Cpu, opr: u3) -> Result<u8, Error> {
     if opr == u3::new(0b111) {
         Ok(cpu.reg.get_reg(u3::new(0)))
     } else if opr == u3::new(0b110) {
@@ -16,7 +16,7 @@ pub fn read_operand(cpu: &mut Cpu, opr: u3) -> Result<u8, Error> {
     }
 }
 
-pub fn write_operand(cpu: &mut Cpu, opr: u3, val: u8) -> Result<(), Error> {
+pub(super) fn write_operand(cpu: &mut Cpu, opr: u3, val: u8) -> Result<(), Error> {
     if opr == u3::new(0b111) {
         cpu.reg.set_reg(u3::new(0), val)
     } else if opr == u3::new(0b110) {
@@ -72,6 +72,7 @@ impl Instructor for Cpu {
             0x40..=0x7F => load_register(self, &byte),
             0x80..=0xBF => arithmetic_unit(self, &byte),
             0xC9 => uncond_ret(self),
+            0xCB => cb_prefix(self),
             0xCD => uncond_call(self),
             0xC3 => abs_jump(self),
             0xE0 | 0xF0 | 0xE2 | 0xF2 | 0xEA | 0xFA => mem_trans(self, &byte),
