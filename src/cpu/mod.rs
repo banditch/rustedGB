@@ -8,6 +8,9 @@ pub struct Cpu {
     bus: Bus,
     pc: u16,
     sp: u16,
+    halted: bool,
+    stopped: bool,
+    ime: (bool, bool),
 }
 
 impl Cpu {
@@ -352,8 +355,8 @@ mod tests {
         cpu.reg.set_pair(u3::new(6), 0xC100);
         cpu.bus.write_byte(0xC100, 0x42);
 
-        // HALT is recognized but not implemented yet.
-        assert!(cpu.step().is_err());
+        cpu.step();
+        assert!(cpu.halted);
 
         // It must not behave as LD (HL),(HL).
         assert_eq!(cpu.bus.read_byte(0xC100), Some(0x42));
