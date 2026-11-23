@@ -1,5 +1,3 @@
-use std::fmt::Debug;
-
 use crate::cartridge::Cartridge;
 
 const REGIONS: [(u16, u16); 10] = [
