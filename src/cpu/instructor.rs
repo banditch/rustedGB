@@ -45,7 +45,7 @@ impl Instructor for Cpu {
             0x17 => rla(self),
             0x27 => daa(self),
             0x1F => rra(self),
-            0x18 | 0x20 | 0x28 | 0x30 | 0x38 => cjump(self, &byte),
+            0x18 | 0x20 | 0x28 | 0x30 | 0x38 => c_rel_jump(self, &byte),
             0x2F => cpl(self),
             0x37 => scf(self),
             0x3F => ccf(self),
@@ -72,6 +72,9 @@ impl Instructor for Cpu {
             0x80..=0xBF => arithmetic_unit(self, &byte),
             0xC9 => uncond_ret(self, &byte),
             0xCD => uncond_call(self, &byte),
+            0xC3 => abs_jump(self),
+            0xE9 => Ok(self.pc = self.reg.get_pair(u3::new(6))),
+            0xC2..=0xDA if (byte & 0xE7) == 0xC2 => c_abs_jump(self, &byte),
             0xC0..=0xD8 if (byte & 0xE7) == 0xC0 => cond_ret(self, &byte),
             0xC4..=0xDC if (byte & 0xE7) == 0xC4 => cond_call(self, &byte),
             0xC1..=0xF5 if (byte & 0xCB) == 0xC1 => stack_op(self, &byte),
@@ -157,7 +160,7 @@ fn rra(cpu: &mut Cpu) -> Result<(), Error> {
     Ok(())
 }
 
-fn cjump(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+fn c_rel_jump(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     let jmp: i16 = i16::from(cpu.fetch()? as i8);
     fn jump(cpu: &mut Cpu, jmp: i16) {
         cpu.pc = if jmp >= 0 {
@@ -600,6 +603,43 @@ fn cond_call(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
 
     cpu.pc = (high as u16) << 8 | low as u16;
 
+    Ok(())
+}
+
+fn abs_jump(cpu: &mut Cpu) -> Result<(), Error> {
+    let (low, high): (u8, u8) = (cpu.fetch()?, cpu.fetch()?);
+    cpu.pc = (high as u16) << 8 | low as u16;
+    Ok(())
+}
+
+fn c_abs_jump(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    let sel = (byte & 0x18) >> 3;
+    let (low, high): (u8, u8) = (cpu.fetch()?, cpu.fetch()?);
+
+    match sel {
+        0b00 => {
+            if cpu.reg.flags.z {
+                return Ok(());
+            }
+        }
+        0b01 => {
+            if !cpu.reg.flags.z {
+                return Ok(());
+            }
+        }
+        0b10 => {
+            if cpu.reg.flags.c {
+                return Ok(());
+            }
+        }
+        0b11 => {
+            if !cpu.reg.flags.c {
+                return Ok(());
+            }
+        }
+        _ => unreachable!(),
+    }
+    cpu.pc = (high as u16) << 8 | low as u16;
     Ok(())
 }
 
@@ -3157,5 +3197,240 @@ mod tests {
 
         assert_eq!(cpu.pc, 0x0000);
         assert_eq!(cpu.sp, 0xD002);
+    }
+
+    fn jp_should_jump(opcode: u8, z: bool, c: bool) -> bool {
+        match opcode {
+            0xC3 => true, // JP a16
+            0xC2 => !z,   // JP NZ
+            0xCA => z,    // JP Z
+            0xD2 => !c,   // JP NC
+            0xDA => c,    // JP C
+            _ => panic!("Unexpected JP opcode: {opcode:#04X}"),
+        }
+    }
+
+    #[test]
+    fn test_jp_immediate_all_conditions() {
+        use ux::u3;
+
+        for opcode in [0xC3u8, 0xC2, 0xCA, 0xD2, 0xDA] {
+            for bits in 0u8..16 {
+                for destination in [0x0000u16, 0x0001, 0x12AB, 0xC37A, 0xFFFE, 0xFFFF] {
+                    let mut cpu = Cpu::default();
+
+                    cpu.pc = 0xC1A0;
+                    cpu.sp = 0xD000;
+
+                    cpu.reg.set_reg(u3::new(0), 0xA5);
+                    cpu.reg.set_pair(u3::new(2), 0x1234);
+                    cpu.reg.set_pair(u3::new(4), 0x5678);
+                    cpu.reg.set_pair(u3::new(6), 0x9ABC);
+
+                    let z = bits & 0b1000 != 0;
+                    let c = bits & 0b0001 != 0;
+
+                    cpu.reg.flags.z = z;
+                    cpu.reg.flags.n = bits & 0b0100 != 0;
+                    cpu.reg.flags.h = bits & 0b0010 != 0;
+                    cpu.reg.flags.c = c;
+                    cpu.reg.update_flag_reg();
+
+                    // Three-byte JP instruction.
+                    assert_eq!(cpu.bus.write_byte(0xC1A0, opcode), Some(()));
+                    assert_eq!(cpu.bus.write_byte(0xC1A1, destination as u8), Some(()));
+                    assert_eq!(
+                        cpu.bus.write_byte(0xC1A2, (destination >> 8) as u8),
+                        Some(())
+                    );
+
+                    // Guard against accidental stack writes.
+                    assert_eq!(cpu.bus.write_byte(0xCFFE, 0x55), Some(()));
+                    assert_eq!(cpu.bus.write_byte(0xCFFF, 0xAA), Some(()));
+
+                    let taken = jp_should_jump(opcode, z, c);
+
+                    cpu.step().unwrap();
+
+                    assert_eq!(
+                        cpu.pc,
+                        if taken { destination } else { 0xC1A3 },
+                        "JP opcode={opcode:#04X}, \
+                         flags={bits:04b}, \
+                         destination={destination:#06X}"
+                    );
+
+                    // JP never changes the stack.
+                    assert_eq!(cpu.sp, 0xD000);
+                    assert_eq!(cpu.bus.read_byte(0xCFFE), Some(0x55));
+                    assert_eq!(cpu.bus.read_byte(0xCFFF), Some(0xAA));
+
+                    // All registers and flags are preserved.
+                    assert_eq!(cpu.reg.get_reg(u3::new(0)), 0xA5);
+                    assert_eq!(cpu.reg.get_reg(u3::new(1)), bits << 4);
+                    assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1234);
+                    assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x5678);
+                    assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x9ABC);
+
+                    assert_eq!(cpu.reg.flags.z, z);
+                    assert_eq!(cpu.reg.flags.n, bits & 0b0100 != 0);
+                    assert_eq!(cpu.reg.flags.h, bits & 0b0010 != 0);
+                    assert_eq!(cpu.reg.flags.c, c);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_jp_hl_all_targets_and_flags() {
+        use ux::u3;
+
+        for target in [0x0000u16, 0x1234, 0x8000, 0xC123, 0xFFFE, 0xFFFF] {
+            for bits in 0u8..16 {
+                let mut cpu = Cpu::default();
+
+                cpu.pc = 0xC200;
+                cpu.sp = 0xD000;
+
+                cpu.reg.set_reg(u3::new(0), 0xA5);
+                cpu.reg.set_pair(u3::new(2), 0x1122);
+                cpu.reg.set_pair(u3::new(4), 0x3344);
+                cpu.reg.set_pair(u3::new(6), target);
+
+                cpu.reg.flags.z = bits & 0b1000 != 0;
+                cpu.reg.flags.n = bits & 0b0100 != 0;
+                cpu.reg.flags.h = bits & 0b0010 != 0;
+                cpu.reg.flags.c = bits & 0b0001 != 0;
+                cpu.reg.update_flag_reg();
+
+                assert_eq!(cpu.bus.write_byte(0xC200, 0xE9), Some(()));
+
+                cpu.step().unwrap();
+
+                // JP HL copies HL directly into PC.
+                // It must not read memory at address HL.
+                assert_eq!(cpu.pc, target);
+
+                assert_eq!(cpu.sp, 0xD000);
+                assert_eq!(cpu.reg.get_reg(u3::new(0)), 0xA5);
+                assert_eq!(cpu.reg.get_reg(u3::new(1)), bits << 4);
+                assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1122);
+                assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x3344);
+                assert_eq!(cpu.reg.get_pair(u3::new(6)), target);
+            }
+        }
+    }
+
+    #[test]
+    fn test_jp_operand_fetch_errors() {
+        use std::io::ErrorKind;
+        use ux::u3;
+
+        // Conditional JPs are configured NOT to jump.
+        // Even then, both operands must be fetched.
+        for (opcode, z, c) in [
+            (0xC3u8, false, false),
+            (0xC2, true, false),
+            (0xCA, false, false),
+            (0xD2, false, true),
+            (0xDA, false, false),
+        ] {
+            for start_pc in [0xFFFEu16, 0xFFFD] {
+                let mut cpu = Cpu::default();
+
+                cpu.pc = start_pc;
+                cpu.sp = 0xD000;
+                cpu.reg.set_reg(u3::new(0), 0xA5);
+
+                cpu.reg.flags.z = z;
+                cpu.reg.flags.c = c;
+                cpu.reg.update_flag_reg();
+
+                let original_f = cpu.reg.get_reg(u3::new(1));
+
+                assert_eq!(cpu.bus.write_byte(start_pc, opcode), Some(()));
+
+                if start_pc == 0xFFFD {
+                    // First operand can be fetched.
+                    // Second operand at 0xFFFF cannot.
+                    assert_eq!(cpu.bus.write_byte(0xFFFE, 0x34), Some(()));
+                }
+
+                let error = cpu.step().unwrap_err();
+
+                assert_eq!(
+                    error.kind(),
+                    ErrorKind::UnexpectedEof,
+                    "opcode={opcode:#04X}, start={start_pc:#06X}"
+                );
+
+                // Failed fetch does not advance PC.
+                assert_eq!(cpu.pc, 0xFFFF);
+                assert_eq!(cpu.sp, 0xD000);
+                assert_eq!(cpu.reg.get_reg(u3::new(0)), 0xA5);
+                assert_eq!(cpu.reg.get_reg(u3::new(1)), original_f);
+            }
+        }
+    }
+
+    #[test]
+    fn test_jp_at_hram_boundary() {
+        // Final three readable HRAM bytes:
+        // 0xFFFC, 0xFFFD, 0xFFFE.
+        //
+        // Verify taken and untaken jumps.
+        for (opcode, z, destination, expected_pc) in [
+            (0xC3u8, false, 0x0000u16, 0x0000u16),
+            (0xC3, false, 0xFFFF, 0xFFFF),
+            (0xCA, false, 0x1234, 0xFFFF),
+            (0xCA, true, 0xC300, 0xC300),
+        ] {
+            let mut cpu = Cpu::default();
+
+            cpu.pc = 0xFFFC;
+            cpu.sp = 0xD000;
+            cpu.reg.flags.z = z;
+            cpu.reg.update_flag_reg();
+
+            assert_eq!(cpu.bus.write_byte(0xFFFC, opcode), Some(()));
+            assert_eq!(cpu.bus.write_byte(0xFFFD, destination as u8), Some(()));
+            assert_eq!(
+                cpu.bus.write_byte(0xFFFE, (destination >> 8) as u8),
+                Some(())
+            );
+
+            cpu.step().unwrap();
+
+            assert_eq!(cpu.pc, expected_pc, "opcode={opcode:#04X}, Z={z}");
+            assert_eq!(cpu.sp, 0xD000);
+            assert_eq!(cpu.reg.flags.z, z);
+        }
+    }
+
+    #[test]
+    fn test_jp_continues_at_destination() {
+        let mut cpu = Cpu::default();
+
+        cpu.pc = 0xC100;
+        cpu.sp = 0xD000;
+
+        // JP 0xC300
+        for (address, value) in [
+            (0xC100, 0xC3),
+            (0xC101, 0x00),
+            (0xC102, 0xC3),
+            (0xC103, 0x00), // NOP after JP (must be skipped)
+            (0xC300, 0x00), // NOP at destination
+        ] {
+            assert_eq!(cpu.bus.write_byte(address, value), Some(()));
+        }
+
+        cpu.step().unwrap();
+        assert_eq!(cpu.pc, 0xC300);
+
+        cpu.step().unwrap();
+        assert_eq!(cpu.pc, 0xC301);
+
+        assert_eq!(cpu.sp, 0xD000);
     }
 }
