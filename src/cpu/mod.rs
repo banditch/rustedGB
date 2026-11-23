@@ -1,5 +1,6 @@
 use crate::{bus::Bus, reg::Register};
 use std::io::{Error, ErrorKind};
+mod cb;
 mod instructor;
 
 #[derive(Debug, Default)]
