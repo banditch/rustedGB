@@ -49,14 +49,14 @@ impl Instructor for Cpu {
             0x2F => cpl(self),
             0x37 => scf(self),
             0x3F => ccf(self),
-            0x01..=0x3F => match byte & 0b11000111 {
-                0b00000001 if byte & 0b00001000 == 0 => immediate_load_16(self, &byte),
-                0b00000001 if byte & 0b00001000 != 0 => add_16(self, &byte),
-                0b00000010 => indirect_load(self, &byte),
-                0b00000011 => inc_dec_16(self, &byte),
-                0b00000100 => increse(self, u3::new((byte & 0b000111000) >> 3)),
-                0b00000101 => decrese(self, u3::new((byte & 0b000111000) >> 3)),
-                0b00000110 => immediate_load(self, &byte),
+            0x01..=0x3F => match byte & 0xC7 {
+                0x1 if byte & 0x8 == 0 => immediate_load_16(self, &byte),
+                0x1 if byte & 0x8 != 0 => add_16(self, &byte),
+                0x2 => indirect_load(self, &byte),
+                0x3 => inc_dec_16(self, &byte),
+                0x4 => increse(self, u3::new((byte & 0x38) >> 3)),
+                0x5 => decrese(self, u3::new((byte & 0x38) >> 3)),
+                0x6 => immediate_load(self, &byte),
                 _ => Err(Error::new(
                     ErrorKind::Unsupported,
                     "instruction is not suported yet",
@@ -78,6 +78,7 @@ impl Instructor for Cpu {
             0xC0..=0xD8 if (byte & 0xE7) == 0xC0 => cond_ret(self, &byte),
             0xC4..=0xDC if (byte & 0xE7) == 0xC4 => cond_call(self, &byte),
             0xC1..=0xF5 if (byte & 0xCB) == 0xC1 => stack_op(self, &byte),
+            0xC7..=0xFF if (byte & 0xC7) == 0xC7 => restart(self, &byte),
             _ => Err(Error::new(ErrorKind::InvalidData, "instruction not valid")),
         }
     }
@@ -640,6 +641,25 @@ fn c_abs_jump(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
         _ => unreachable!(),
     }
     cpu.pc = (high as u16) << 8 | low as u16;
+    Ok(())
+}
+
+fn restart(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    cpu.sp = cpu.sp.wrapping_sub(1);
+    cpu.bus
+        .write_byte(cpu.sp, (cpu.pc >> 8) as u8)
+        .ok_or(Error::new(
+            ErrorKind::Unsupported,
+            "memory region not suported yet",
+        ))?;
+    cpu.sp = cpu.sp.wrapping_sub(1);
+    cpu.bus
+        .write_byte(cpu.sp, (cpu.pc & 0xFF) as u8)
+        .ok_or(Error::new(
+            ErrorKind::Unsupported,
+            "memory region not suported yet",
+        ))?;
+    cpu.pc = (byte & 0x38) as u16;
     Ok(())
 }
 
@@ -3432,5 +3452,164 @@ mod tests {
         assert_eq!(cpu.pc, 0xC301);
 
         assert_eq!(cpu.sp, 0xD000);
+    }
+
+    #[test]
+    fn test_rst_all_vectors() {
+        use ux::u3;
+
+        let instructions: [(u8, u16); 8] = [
+            (0xC7, 0x0000),
+            (0xCF, 0x0008),
+            (0xD7, 0x0010),
+            (0xDF, 0x0018),
+            (0xE7, 0x0020),
+            (0xEF, 0x0028),
+            (0xF7, 0x0030),
+            (0xFF, 0x0038),
+        ];
+
+        for (opcode, expected_destination) in instructions {
+            for flags in 0u8..16 {
+                for start_pc in [0xC1ABu16, 0xC2FE, 0xFFFE] {
+                    let mut cpu = Cpu::default();
+
+                    cpu.pc = start_pc;
+                    cpu.sp = 0xD000;
+
+                    cpu.reg.set_reg(u3::new(0), 0xA5);
+                    cpu.reg.set_pair(u3::new(2), 0x1234);
+                    cpu.reg.set_pair(u3::new(4), 0x5678);
+                    cpu.reg.set_pair(u3::new(6), 0x9ABC);
+
+                    cpu.reg.flags.z = flags & 0b1000 != 0;
+                    cpu.reg.flags.n = flags & 0b0100 != 0;
+                    cpu.reg.flags.h = flags & 0b0010 != 0;
+                    cpu.reg.flags.c = flags & 0b0001 != 0;
+                    cpu.reg.update_flag_reg();
+
+                    let original_af = cpu.reg.get_pair(u3::new(0));
+
+                    let return_address = start_pc.wrapping_add(1);
+
+                    assert_eq!(cpu.bus.write_byte(start_pc, opcode), Some(()));
+
+                    cpu.step().unwrap();
+
+                    assert_eq!(cpu.pc, expected_destination, "RST opcode={opcode:#04X}");
+
+                    assert_eq!(cpu.sp, 0xCFFE);
+
+                    // Low return-address byte at lower address.
+                    assert_eq!(cpu.bus.read_byte(0xCFFE), Some(return_address as u8));
+
+                    // High return-address byte at higher address.
+                    assert_eq!(cpu.bus.read_byte(0xCFFF), Some((return_address >> 8) as u8));
+
+                    // Registers and flags are preserved.
+                    assert_eq!(cpu.reg.get_pair(u3::new(0)), original_af);
+                    assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1234);
+                    assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x5678);
+                    assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x9ABC);
+
+                    assert_eq!(cpu.reg.get_reg(u3::new(1)), flags << 4);
+
+                    assert_eq!(cpu.reg.flags.z, flags & 0b1000 != 0);
+                    assert_eq!(cpu.reg.flags.n, flags & 0b0100 != 0);
+                    assert_eq!(cpu.reg.flags.h, flags & 0b0010 != 0);
+                    assert_eq!(cpu.reg.flags.c, flags & 0b0001 != 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_rst_ret_roundtrip() {
+        for opcode in [0xC7u8, 0xCF, 0xD7, 0xDF, 0xE7, 0xEF, 0xF7, 0xFF] {
+            let mut cpu = Cpu::default();
+
+            cpu.pc = 0xC1AB;
+            cpu.sp = 0xD000;
+
+            // RST instruction.
+            assert_eq!(cpu.bus.write_byte(0xC1AB, opcode), Some(()));
+
+            // RET in writable memory.
+            assert_eq!(cpu.bus.write_byte(0xC300, 0xC9), Some(()));
+
+            cpu.step().unwrap();
+
+            assert_eq!(cpu.pc, (opcode & 0x38) as u16);
+            assert_eq!(cpu.sp, 0xCFFE);
+
+            // Simulate the RST routine reaching RET.
+            cpu.pc = 0xC300;
+
+            cpu.step().unwrap();
+
+            // Execution resumes immediately after RST.
+            assert_eq!(cpu.pc, 0xC1AC);
+            assert_eq!(cpu.sp, 0xD000);
+        }
+    }
+
+    #[test]
+    fn test_rst_first_write_failure() {
+        use std::io::ErrorKind;
+
+        for opcode in [0xC7u8, 0xCF, 0xD7, 0xDF, 0xE7, 0xEF, 0xF7, 0xFF] {
+            let mut cpu = Cpu::default();
+
+            cpu.pc = 0xC1AB;
+            cpu.sp = 0x0000;
+
+            cpu.reg.flags.z = true;
+            cpu.reg.flags.c = true;
+            cpu.reg.update_flag_reg();
+
+            assert_eq!(cpu.bus.write_byte(0xC1AB, opcode), Some(()));
+
+            let error = cpu.step().unwrap_err();
+
+            assert_eq!(error.kind(), ErrorKind::Unsupported);
+
+            // Opcode was fetched, but no jump occurred.
+            assert_eq!(cpu.pc, 0xC1AC);
+
+            // SP was decremented before the failed write.
+            assert_eq!(cpu.sp, 0xFFFF);
+
+            // Flags must remain unchanged.
+            assert!(cpu.reg.flags.z);
+            assert!(cpu.reg.flags.c);
+        }
+    }
+
+    #[test]
+    fn test_rst_second_write_failure() {
+        use std::io::ErrorKind;
+
+        for opcode in [0xC7u8, 0xCF, 0xD7, 0xDF, 0xE7, 0xEF, 0xF7, 0xFF] {
+            let mut cpu = Cpu::default();
+
+            cpu.pc = 0xC1AB;
+            cpu.sp = 0xC001;
+
+            assert_eq!(cpu.bus.write_byte(0xC1AB, opcode), Some(()));
+
+            let error = cpu.step().unwrap_err();
+
+            assert_eq!(error.kind(), ErrorKind::Unsupported);
+
+            // Both decrements happened.
+            assert_eq!(cpu.sp, 0xBFFF);
+
+            // PC is still the return address,
+            // not the RST destination.
+            assert_eq!(cpu.pc, 0xC1AC);
+
+            // First write succeeded: high byte of 0xC1AC.
+            assert_eq!(cpu.bus.read_byte(0xC000), Some(0xC1));
+        }
     }
 }
