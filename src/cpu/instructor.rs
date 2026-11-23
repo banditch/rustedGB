@@ -1,5 +1,6 @@
 use super::Cpu;
 use std::io::{Error, ErrorKind};
+
 use ux::*;
 
 pub fn read_operand(cpu: &mut Cpu, opr: u3) -> Result<u8, Error> {
@@ -41,6 +42,7 @@ impl Instructor for Cpu {
         match byte {
             0x00 => Ok(()),
             0x07 => rlca(self),
+            0x08 => ld_a16_sp(self),
             0x0F => rrca(self),
             0x17 => rla(self),
             0x27 => daa(self),
@@ -73,7 +75,10 @@ impl Instructor for Cpu {
             0xC9 => uncond_ret(self, &byte),
             0xCD => uncond_call(self, &byte),
             0xC3 => abs_jump(self),
+            0xE8 => add_sp(self),
             0xE9 => Ok(self.pc = self.reg.get_pair(u3::new(6))),
+            0xF8 => ld_hl_sp(self),
+            0xF9 => Ok(self.sp = self.reg.get_pair(u3::new(6))),
             0xC2..=0xDA if (byte & 0xE7) == 0xC2 => c_abs_jump(self, &byte),
             0xC0..=0xD8 if (byte & 0xE7) == 0xC0 => cond_ret(self, &byte),
             0xC4..=0xDC if (byte & 0xE7) == 0xC4 => cond_call(self, &byte),
@@ -745,6 +750,47 @@ fn restart(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     Ok(())
 }
 
+fn ld_a16_sp(cpu: &mut Cpu) -> Result<(), Error> {
+    let (low, high): (u8, u8) = (cpu.fetch()?, cpu.fetch()?);
+    let addr = (high as u16) << 8 | low as u16;
+    cpu.bus
+        .write_byte(addr, (cpu.sp & 0xFF) as u8)
+        .ok_or(Error::new(
+            ErrorKind::Unsupported,
+            "memory region not suported yet",
+        ))?;
+    cpu.bus
+        .write_byte(addr.wrapping_add(1), ((cpu.sp & 0xFF00) >> 8) as u8)
+        .ok_or(Error::new(
+            ErrorKind::Unsupported,
+            "memory region not suported yet",
+        ))?;
+    Ok(())
+}
+
+fn add_sp(cpu: &mut Cpu) -> Result<(), Error> {
+    let (val, sp): (i8, u16) = (cpu.fetch()? as i8, cpu.sp);
+    cpu.sp = cpu.sp.wrapping_add_signed(val as i16);
+    cpu.reg.flags.z = false;
+    cpu.reg.flags.n = false;
+    cpu.reg.flags.h = ((sp & 0x0F) + (val as u8 & 0x0F) as u16) > 0x0F;
+    cpu.reg.flags.c = ((sp & 0xFF) + (val as u8 & 0xFF) as u16) > 0xFF;
+    cpu.reg.update_flag_reg();
+    Ok(())
+}
+
+fn ld_hl_sp(cpu: &mut Cpu) -> Result<(), Error> {
+    let (val, sp): (i8, u16) = (cpu.fetch()? as i8, cpu.sp);
+    cpu.reg
+        .set_pair(u3::new(6), cpu.sp.wrapping_add_signed(val as i16));
+    cpu.reg.flags.z = false;
+    cpu.reg.flags.n = false;
+    cpu.reg.flags.h = ((sp & 0x0F) + (val as u8 & 0x0F) as u16) > 0x0F;
+    cpu.reg.flags.c = ((sp & 0xFF) + (val as u8 & 0xFF) as u16) > 0xFF;
+    cpu.reg.update_flag_reg();
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1256,21 +1302,26 @@ mod tests {
         let mut cpu = Cpu::default();
 
         for opcode in 0x01u8..=0x3F {
-            // Skip the eight supported LD r,d8 opcodes.
-            let pattern = opcode & 0b1100_0111;
+            let pattern = opcode & 0xC7;
 
-            if matches!(pattern, 0x01 | 0x02 | 0x03 | 0x04 | 0x05 | 0x06)
-                || (pattern == 0x07 && opcode & 0x20 == 0)
+            // Skip implemented instruction families.
+            if matches!(pattern, 0x01..=0x06)
+                // Accumulator rotations.
+                || matches!(opcode, 0x07 | 0x0F | 0x17 | 0x1F)
+                // LD (a16),SP.
+                || opcode == 0x08
+                // Relative jumps.
                 || matches!(opcode, 0x18 | 0x20 | 0x28 | 0x30 | 0x38)
-                || matches!(opcode, 0x2F | 0x37 | 0x3F)
-                || matches!(opcode, 0x27)
+                // DAA, CPL, SCF, CCF.
+                || matches!(opcode, 0x27 | 0x2F | 0x37 | 0x3F)
             {
                 continue;
             }
 
             cpu.pc = 0xC000;
-            cpu.bus.write_byte(0xC000, opcode);
-            cpu.bus.write_byte(0xC001, 0xAB);
+
+            assert_eq!(cpu.bus.write_byte(0xC000, opcode), Some(()));
+            assert_eq!(cpu.bus.write_byte(0xC001, 0xAB), Some(()));
 
             assert_eq!(
                 cpu.step().unwrap_err().kind(),
@@ -1278,8 +1329,6 @@ mod tests {
                 "Opcode {opcode:#04X} should be unsupported"
             );
 
-            // Unsupported instructions must not consume
-            // an immediate byte.
             assert_eq!(cpu.pc, 0xC001, "Wrong PC for opcode {opcode:#04X}");
         }
     }
@@ -3982,6 +4031,364 @@ mod tests {
             assert_eq!(cpu.reg.get_reg(u3::new(0)), original_a);
             assert_eq!(cpu.reg.get_reg(u3::new(1)), original_f);
             assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1234);
+        }
+    }
+
+    #[test]
+    fn test_ld_a16_sp() {
+        use ux::u3;
+
+        for sp in [0x0000u16, 0x1234, 0xABCD, 0xFFFE, 0xFFFF] {
+            for destination in [0xC200u16, 0xD000, 0xFFFD] {
+                for flags in 0u8..16 {
+                    let mut cpu = Cpu::default();
+
+                    cpu.pc = 0xC100;
+                    cpu.sp = sp;
+
+                    cpu.reg.set_reg(u3::new(0), 0xA5);
+                    cpu.reg.set_pair(u3::new(2), 0x1234);
+                    cpu.reg.set_pair(u3::new(4), 0x5678);
+                    cpu.reg.set_pair(u3::new(6), 0x9ABC);
+
+                    cpu.reg.flags.z = flags & 0b1000 != 0;
+                    cpu.reg.flags.n = flags & 0b0100 != 0;
+                    cpu.reg.flags.h = flags & 0b0010 != 0;
+                    cpu.reg.flags.c = flags & 0b0001 != 0;
+                    cpu.reg.update_flag_reg();
+
+                    assert_eq!(cpu.bus.write_byte(0xC100, 0x08), Some(()));
+                    assert_eq!(cpu.bus.write_byte(0xC101, destination as u8), Some(()));
+                    assert_eq!(
+                        cpu.bus.write_byte(0xC102, (destination >> 8) as u8),
+                        Some(())
+                    );
+
+                    cpu.step().unwrap();
+
+                    assert_eq!(cpu.pc, 0xC103);
+                    assert_eq!(cpu.sp, sp);
+
+                    // Little-endian: low byte first.
+                    assert_eq!(cpu.bus.read_byte(destination), Some(sp as u8));
+                    assert_eq!(
+                        cpu.bus.read_byte(destination.wrapping_add(1)),
+                        Some((sp >> 8) as u8)
+                    );
+
+                    // All registers and flags are preserved.
+                    assert_eq!(cpu.reg.get_reg(u3::new(0)), 0xA5);
+                    assert_eq!(cpu.reg.get_reg(u3::new(1)), flags << 4);
+                    assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1234);
+                    assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x5678);
+                    assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x9ABC);
+
+                    assert_eq!(cpu.reg.flags.z, flags & 0b1000 != 0);
+                    assert_eq!(cpu.reg.flags.n, flags & 0b0100 != 0);
+                    assert_eq!(cpu.reg.flags.h, flags & 0b0010 != 0);
+                    assert_eq!(cpu.reg.flags.c, flags & 0b0001 != 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_sp_signed_offset_operations() {
+        use ux::u3;
+
+        let sp_values: [u16; 21] = [
+            0x0000, 0x0001, 0x0007, 0x000F, 0x0010, 0x007F, 0x0080, 0x00F0, 0x00FE, 0x00FF, 0x0100,
+            0x10FF, 0x12F0, 0x12FF, 0x1234, 0x8000, 0x800F, 0xFF00, 0xFFF0, 0xFFFE, 0xFFFF,
+        ];
+
+        for opcode in [0xE8u8, 0xF8] {
+            // Reuse the CPU to keep the exhaustive test fast.
+            let mut cpu = Cpu::default();
+
+            assert_eq!(cpu.bus.write_byte(0xC100, opcode), Some(()));
+
+            cpu.reg.set_reg(u3::new(0), 0xA5);
+            cpu.reg.set_pair(u3::new(2), 0x1234);
+            cpu.reg.set_pair(u3::new(4), 0x5678);
+
+            for sp in sp_values {
+                for immediate in 0u8..=255 {
+                    assert_eq!(cpu.bus.write_byte(0xC101, immediate), Some(()));
+
+                    // Independent reference: signed arithmetic in i32.
+                    let signed_offset = i32::from(immediate as i8);
+                    let expected_result = (i32::from(sp) + signed_offset).rem_euclid(65536) as u16;
+
+                    // Flags use the raw unsigned immediate byte.
+                    let low_nibble_sum = u16::from((sp & 0x0F) as u8) + u16::from(immediate & 0x0F);
+
+                    let low_byte_sum = u16::from(sp as u8) + u16::from(immediate);
+
+                    let expected_h = low_nibble_sum > 0x0F;
+                    let expected_c = low_byte_sum > 0xFF;
+
+                    let expected_f = (if expected_h { 0x20u8 } else { 0 })
+                        | (if expected_c { 0x10u8 } else { 0 });
+
+                    for flags in 0u8..16 {
+                        cpu.pc = 0xC100;
+                        cpu.sp = sp;
+
+                        // Reset HL before each instruction.
+                        cpu.reg.set_pair(u3::new(6), 0x9ABC);
+
+                        cpu.reg.flags.z = flags & 0b1000 != 0;
+                        cpu.reg.flags.n = flags & 0b0100 != 0;
+                        cpu.reg.flags.h = flags & 0b0010 != 0;
+                        cpu.reg.flags.c = flags & 0b0001 != 0;
+                        cpu.reg.update_flag_reg();
+
+                        cpu.step().unwrap_or_else(|error| {
+                            panic!(
+                                "Failed opcode={opcode:#04X}, \
+                                 SP={sp:#06X}, e8={immediate:#04X}, \
+                                 flags={flags:04b}: {error}"
+                            )
+                        });
+
+                        if opcode == 0xE8 {
+                            // ADD SP,e8 updates SP, not HL.
+                            assert_eq!(
+                                cpu.sp, expected_result,
+                                "ADD SP,e8: SP={sp:#06X}, e8={immediate:#04X}"
+                            );
+                            assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x9ABC);
+                        } else {
+                            // LD HL,SP+e8 updates HL, not SP.
+                            assert_eq!(cpu.sp, sp);
+                            assert_eq!(
+                                cpu.reg.get_pair(u3::new(6)),
+                                expected_result,
+                                "LD HL,SP+e8: SP={sp:#06X}, e8={immediate:#04X}"
+                            );
+                        }
+
+                        assert_eq!(
+                            cpu.reg.get_reg(u3::new(1)),
+                            expected_f,
+                            "Wrong F: opcode={opcode:#04X}, \
+                             SP={sp:#06X}, e8={immediate:#04X}, \
+                             initial flags={flags:04b}"
+                        );
+
+                        // Boolean flags must match F.
+                        assert!(!cpu.reg.flags.z);
+                        assert!(!cpu.reg.flags.n);
+                        assert_eq!(cpu.reg.flags.h, expected_h);
+                        assert_eq!(cpu.reg.flags.c, expected_c);
+
+                        // Instruction length: 2 bytes.
+                        assert_eq!(cpu.pc, 0xC102);
+
+                        // Unrelated registers stay unchanged.
+                        assert_eq!(cpu.reg.get_reg(u3::new(0)), 0xA5);
+                        assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1234);
+                        assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x5678);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_ld_sp_hl() {
+        use ux::u3;
+
+        for hl in [0x0000u16, 0x0001, 0x00FF, 0x1234, 0xC123, 0xFFFE, 0xFFFF] {
+            for flags in 0u8..16 {
+                for start_pc in [0xC100u16, 0xFFFE] {
+                    let mut cpu = Cpu::default();
+
+                    cpu.pc = start_pc;
+                    cpu.sp = 0xD000;
+
+                    cpu.reg.set_reg(u3::new(0), 0xA5);
+                    cpu.reg.set_pair(u3::new(2), 0x1234);
+                    cpu.reg.set_pair(u3::new(4), 0x5678);
+                    cpu.reg.set_pair(u3::new(6), hl);
+
+                    cpu.reg.flags.z = flags & 0b1000 != 0;
+                    cpu.reg.flags.n = flags & 0b0100 != 0;
+                    cpu.reg.flags.h = flags & 0b0010 != 0;
+                    cpu.reg.flags.c = flags & 0b0001 != 0;
+                    cpu.reg.update_flag_reg();
+
+                    assert_eq!(cpu.bus.write_byte(start_pc, 0xF9), Some(()));
+
+                    cpu.step().unwrap();
+
+                    assert_eq!(cpu.sp, hl);
+                    assert_eq!(cpu.reg.get_pair(u3::new(6)), hl);
+
+                    // One-byte instruction.
+                    assert_eq!(cpu.pc, start_pc.wrapping_add(1));
+
+                    // Flags and other registers remain unchanged.
+                    assert_eq!(cpu.reg.get_reg(u3::new(0)), 0xA5);
+                    assert_eq!(cpu.reg.get_reg(u3::new(1)), flags << 4);
+                    assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1234);
+                    assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x5678);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_sp_instruction_fetch_errors() {
+        use std::io::ErrorKind;
+        use ux::u3;
+
+        // (opcode, start PC)
+        // LD (a16),SP needs two operand bytes.
+        // E8 and F8 need one operand byte.
+        let cases = [
+            (0x08u8, 0xFFFEu16), // First operand fails
+            (0x08, 0xFFFD),      // Second operand fails
+            (0xE8, 0xFFFE),      // Signed offset fails
+            (0xF8, 0xFFFE),      // Signed offset fails
+        ];
+
+        for (opcode, start_pc) in cases {
+            let mut cpu = Cpu::default();
+
+            cpu.pc = start_pc;
+            cpu.sp = 0x12FF;
+
+            cpu.reg.set_reg(u3::new(0), 0xA5);
+            cpu.reg.set_pair(u3::new(6), 0xC123);
+
+            cpu.reg.flags.z = true;
+            cpu.reg.flags.n = true;
+            cpu.reg.flags.h = false;
+            cpu.reg.flags.c = true;
+            cpu.reg.update_flag_reg();
+
+            let original_f = cpu.reg.get_reg(u3::new(1));
+
+            assert_eq!(cpu.bus.write_byte(start_pc, opcode), Some(()));
+
+            if start_pc == 0xFFFD {
+                // Low address byte succeeds;
+                // high byte at 0xFFFF fails.
+                assert_eq!(cpu.bus.write_byte(0xFFFE, 0x34), Some(()));
+            }
+
+            let error = cpu.step().unwrap_err();
+
+            assert_eq!(
+                error.kind(),
+                ErrorKind::UnexpectedEof,
+                "opcode={opcode:#04X}, start_pc={start_pc:#06X}"
+            );
+
+            assert_eq!(cpu.pc, 0xFFFF);
+            assert_eq!(cpu.sp, 0x12FF);
+            assert_eq!(cpu.reg.get_pair(u3::new(6)), 0xC123);
+            assert_eq!(cpu.reg.get_reg(u3::new(0)), 0xA5);
+            assert_eq!(cpu.reg.get_reg(u3::new(1)), original_f);
+
+            assert!(cpu.reg.flags.z);
+            assert!(cpu.reg.flags.n);
+            assert!(!cpu.reg.flags.h);
+            assert!(cpu.reg.flags.c);
+        }
+    }
+
+    #[test]
+    fn test_ld_a16_sp_memory_errors() {
+        use std::io::ErrorKind;
+        use ux::u3;
+
+        for destination in [0x8000u16, 0xFFFE, 0xFFFF] {
+            let mut cpu = Cpu::default();
+
+            cpu.pc = 0xC100;
+            cpu.sp = 0xABCD;
+
+            cpu.reg.set_pair(u3::new(6), 0x1234);
+
+            cpu.reg.flags.z = true;
+            cpu.reg.flags.n = false;
+            cpu.reg.flags.h = true;
+            cpu.reg.flags.c = true;
+            cpu.reg.update_flag_reg();
+
+            let original_f = cpu.reg.get_reg(u3::new(1));
+
+            for (address, value) in [
+                (0xC100, 0x08),
+                (0xC101, destination as u8),
+                (0xC102, (destination >> 8) as u8),
+            ] {
+                assert_eq!(cpu.bus.write_byte(address, value), Some(()));
+            }
+
+            if destination == 0xFFFE {
+                assert_eq!(cpu.bus.write_byte(0xFFFE, 0x77), Some(()));
+            }
+
+            let error = cpu.step().unwrap_err();
+
+            assert_eq!(
+                error.kind(),
+                ErrorKind::Unsupported,
+                "destination={destination:#06X}"
+            );
+
+            // The instruction and both address bytes
+            // were successfully fetched.
+            assert_eq!(cpu.pc, 0xC103);
+
+            // Neither SP nor flags should change.
+            assert_eq!(cpu.sp, 0xABCD);
+            assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x1234);
+            assert_eq!(cpu.reg.get_reg(u3::new(1)), original_f);
+
+            if destination == 0xFFFE {
+                // First write succeeds at 0xFFFE.
+                // Second write fails at 0xFFFF.
+                assert_eq!(cpu.bus.read_byte(0xFFFE), Some(0xCD));
+            }
+        }
+    }
+
+    #[test]
+    fn test_sp_signed_offset_hram_boundary() {
+        use ux::u3;
+
+        for opcode in [0xE8u8, 0xF8] {
+            for (sp, immediate, expected_result) in [
+                (0x0000u16, 0xFFu8, 0xFFFFu16),
+                (0x0000, 0x80, 0xFF80),
+                (0xFFFF, 0x01, 0x0000),
+                (0xFFF0, 0xFE, 0xFFEE),
+            ] {
+                let mut cpu = Cpu::default();
+
+                cpu.pc = 0xFFFD;
+                cpu.sp = sp;
+                cpu.reg.set_pair(u3::new(6), 0x1234);
+
+                assert_eq!(cpu.bus.write_byte(0xFFFD, opcode), Some(()));
+                assert_eq!(cpu.bus.write_byte(0xFFFE, immediate), Some(()));
+
+                cpu.step().unwrap();
+
+                assert_eq!(cpu.pc, 0xFFFF);
+
+                if opcode == 0xE8 {
+                    assert_eq!(cpu.sp, expected_result);
+                    assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x1234);
+                } else {
+                    assert_eq!(cpu.sp, sp);
+                    assert_eq!(cpu.reg.get_pair(u3::new(6)), expected_result);
+                }
+            }
         }
     }
 }
