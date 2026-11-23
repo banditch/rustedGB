@@ -43,6 +43,10 @@ impl Instructor for Cpu {
             0x00 => Ok(()),
             0x07 => rlca(self),
             0x08 => ld_a16_sp(self),
+            0x10 => Ok({
+                self.fetch()?;
+                self.stopped = true;
+            }),
             0x0F => rrca(self),
             0x17 => rla(self),
             0x27 => daa(self),
@@ -64,13 +68,8 @@ impl Instructor for Cpu {
                     "instruction is not suported yet",
                 )),
             },
-            0x40..=0x7F => {
-                if byte == 0x76 {
-                    Err(Error::new(ErrorKind::Unsupported, "halt is not suported"))
-                } else {
-                    load_register(self, &byte)
-                }
-            }
+            0x76 => Ok(self.halted = true),
+            0x40..=0x7F => load_register(self, &byte),
             0x80..=0xBF => arithmetic_unit(self, &byte),
             0xC9 => uncond_ret(self),
             0xCD => uncond_call(self),
@@ -78,15 +77,24 @@ impl Instructor for Cpu {
             0xE0 | 0xF0 | 0xE2 | 0xF2 | 0xEA | 0xFA => mem_trans(self, &byte),
             0xE8 => add_sp(self),
             0xE9 => Ok(self.pc = self.reg.get_pair(u3::new(6))),
+            0xF3 => Ok({
+                self.ime.0 = false;
+                self.ime.1 = false
+            }),
+            0xFB => Ok(self.ime.1 = true),
             0xF8 => ld_hl_sp(self),
             0xF9 => Ok(self.sp = self.reg.get_pair(u3::new(6))),
+            0xD9 => reti(self),
             0xC2..=0xDA if (byte & 0xE7) == 0xC2 => c_abs_jump(self, &byte),
             0xC0..=0xD8 if (byte & 0xE7) == 0xC0 => cond_ret(self, &byte),
             0xC4..=0xDC if (byte & 0xE7) == 0xC4 => cond_call(self, &byte),
             0xC1..=0xF5 if (byte & 0xCB) == 0xC1 => stack_op(self, &byte),
             0xC6..=0xFE if (byte & 0xC7) == 0xC6 => immediate_alu(self, &byte),
             0xC7..=0xFF if (byte & 0xC7) == 0xC7 => restart(self, &byte),
-            _ => Err(Error::new(ErrorKind::InvalidData, "instruction not valid")),
+            _ => Err(Error::new(
+                ErrorKind::InvalidData,
+                "instruction not valid yet",
+            )),
         }
     }
 }
@@ -858,6 +866,12 @@ fn mem_trans(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     Ok(())
 }
 
+fn reti(cpu: &mut Cpu) -> Result<(), Error> {
+    uncond_ret(cpu)?;
+    cpu.ime.0 = true;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1362,42 +1376,6 @@ mod tests {
         // HL and flags remain unchanged.
         assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x8000);
         assert_eq!(cpu.reg.get_reg(u3::new(1)), 0xB0);
-    }
-
-    #[test]
-    fn test_unimplemented_low_opcodes() {
-        let mut cpu = Cpu::default();
-
-        for opcode in 0x01u8..=0x3F {
-            let pattern = opcode & 0xC7;
-
-            // Skip implemented instruction families.
-            if matches!(pattern, 0x01..=0x06)
-                // Accumulator rotations.
-                || matches!(opcode, 0x07 | 0x0F | 0x17 | 0x1F)
-                // LD (a16),SP.
-                || opcode == 0x08
-                // Relative jumps.
-                || matches!(opcode, 0x18 | 0x20 | 0x28 | 0x30 | 0x38)
-                // DAA, CPL, SCF, CCF.
-                || matches!(opcode, 0x27 | 0x2F | 0x37 | 0x3F)
-            {
-                continue;
-            }
-
-            cpu.pc = 0xC000;
-
-            assert_eq!(cpu.bus.write_byte(0xC000, opcode), Some(()));
-            assert_eq!(cpu.bus.write_byte(0xC001, 0xAB), Some(()));
-
-            assert_eq!(
-                cpu.step().unwrap_err().kind(),
-                ErrorKind::Unsupported,
-                "Opcode {opcode:#04X} should be unsupported"
-            );
-
-            assert_eq!(cpu.pc, 0xC001, "Wrong PC for opcode {opcode:#04X}");
-        }
     }
 
     #[test]
@@ -4830,5 +4808,83 @@ mod tests {
         assert_eq!(cpu.bus.read_byte(0xFF81), Some(0xA5));
         assert_eq!(cpu.bus.read_byte(0xC234), Some(0xA5));
         assert_eq!(cpu.reg.get_reg(u3::new(3)), 0x81);
+    }
+    #[test]
+    fn test_di() {
+        let mut cpu = Cpu::default();
+        cpu.pc = 0xC000;
+        cpu.bus.write_byte(0xC000, 0xF3);
+
+        cpu.ime = (true, true);
+
+        assert!(cpu.step().is_ok());
+        assert_eq!(cpu.pc, 0xC001);
+        assert_eq!(cpu.ime, (false, false));
+    }
+
+    #[test]
+    fn test_ei() {
+        let mut cpu = Cpu::default();
+        cpu.pc = 0xC000;
+        cpu.bus.write_byte(0xC000, 0xFB);
+
+        cpu.ime = (false, false);
+
+        assert!(cpu.step().is_ok());
+        assert_eq!(cpu.pc, 0xC001);
+        assert_eq!(cpu.ime, (false, true));
+    }
+
+    #[test]
+    fn test_reti() {
+        let mut cpu = Cpu::default();
+        cpu.pc = 0xC000;
+        cpu.sp = 0xCFFE;
+        cpu.ime = (false, false);
+
+        cpu.bus.write_byte(0xC000, 0xD9);
+        cpu.bus.write_byte(0xCFFE, 0x34);
+        cpu.bus.write_byte(0xCFFF, 0xC1);
+
+        assert!(cpu.step().is_ok());
+        assert_eq!(cpu.pc, 0xC134);
+        assert_eq!(cpu.sp, 0xD000);
+        assert!(cpu.ime.0);
+    }
+
+    #[test]
+    fn test_halt() {
+        let mut cpu = Cpu::default();
+        cpu.pc = 0xC000;
+        cpu.bus.write_byte(0xC000, 0x76);
+
+        assert!(cpu.step().is_ok());
+        assert_eq!(cpu.pc, 0xC001);
+        assert!(cpu.halted);
+    }
+
+    #[test]
+    fn test_stop() {
+        let mut cpu = Cpu::default();
+        cpu.pc = 0xC000;
+
+        cpu.bus.write_byte(0xC000, 0x10);
+        cpu.bus.write_byte(0xC001, 0x00);
+
+        assert!(cpu.step().is_ok());
+        assert_eq!(cpu.pc, 0xC002);
+        assert!(cpu.stopped);
+    }
+
+    #[test]
+    fn test_stop_padding_fetch_error() {
+        let mut cpu = Cpu::default();
+        cpu.pc = 0xFFFE;
+
+        cpu.bus.write_byte(0xFFFE, 0x10);
+
+        assert_eq!(cpu.step().unwrap_err().kind(), ErrorKind::UnexpectedEof);
+        assert_eq!(cpu.pc, 0xFFFF);
+        assert!(!cpu.stopped);
     }
 }
