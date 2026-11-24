@@ -1,7 +1,8 @@
-use crate::{bus::Bus, reg::Register};
+use crate::{bus::Bus, cpu::interrupt::Interrupt, reg::Register};
 use std::io::{Error, ErrorKind};
 mod cb;
 mod instructor;
+mod interrupt;
 
 #[derive(Debug, Clone, Copy)]
 enum IntAct {
@@ -32,12 +33,15 @@ impl Cpu {
         let byte = self
             .bus
             .read_byte(self.pc)
-            .ok_or_else(|| Error::new(ErrorKind::UnexpectedEof, "could not fetch next byte"))?;
+            .ok_or_else(|| Error::new(ErrorKind::InvalidData, "could not fetch next byte"))?;
         self.add_pc(1);
         return Ok(byte);
     }
     fn step(&mut self) -> Result<(), Error> {
         let ie = self.ime.1;
+        if self.handle()? || self.halted {
+            return Ok(());
+        }
         instructor::Instructor::decode(self)?;
         match self.ime.2 {
             IntAct::Ei => {
@@ -249,7 +253,7 @@ mod tests {
         // VRAM is not implemented yet.
         cpu.set_pc(0x8000);
 
-        assert_eq!(cpu.fetch().unwrap_err().kind(), ErrorKind::UnexpectedEof);
+        assert_eq!(cpu.fetch().unwrap_err().kind(), ErrorKind::InvalidData);
 
         // PC must not change when fetching fails.
         assert_eq!(cpu.pc, 0x8000);
@@ -287,17 +291,16 @@ mod tests {
     #[test]
     fn test_fetch_hram_boundary() {
         let mut cpu = Cpu::default();
+        cpu.pc = 0xFFFE;
 
-        cpu.bus.write_byte(0xFFFE, 0x77);
-        cpu.set_pc(0xFFFE);
+        cpu.bus.write_byte(0xFFFE, 0x42);
+        cpu.bus.write_byte(0xFFFF, 0xA5);
 
-        assert_eq!(cpu.fetch().unwrap(), 0x77);
+        assert_eq!(cpu.fetch().unwrap(), 0x42);
         assert_eq!(cpu.pc, 0xFFFF);
 
-        // Interrupt Enable register is not implemented yet.
-        assert_eq!(cpu.fetch().unwrap_err().kind(), ErrorKind::UnexpectedEof);
-
-        assert_eq!(cpu.pc, 0xFFFF);
+        assert_eq!(cpu.fetch().unwrap(), 0xA5);
+        assert_eq!(cpu.pc, 0x0000);
     }
 
     #[test]
@@ -396,5 +399,172 @@ mod tests {
         assert_eq!(cpu.bus.read_byte(0xC100), Some(0x42));
         assert_eq!(cpu.reg.get_pair(u3::new(6)), 0xC100);
         assert_eq!(cpu.pc, 0xC001);
+    }
+    #[test]
+    fn test_step_services_interrupt_without_decoding_vector() {
+        let mut cpu = Cpu::default();
+        cpu.pc = 0xC123;
+        cpu.sp = 0xD000;
+        cpu.ime.0 = true;
+
+        assert_eq!(cpu.bus.write_byte(0xC123, 0x00), Some(())); // NOP; must not run.
+        assert_eq!(cpu.bus.write_byte(0xFFFF, 0b0000_0001), Some(()));
+        assert_eq!(cpu.bus.write_byte(0xFF0F, 0b0000_0001), Some(()));
+
+        assert!(cpu.step().is_ok());
+
+        // The interrupt service occupies this step; nothing at 0x0040 is decoded.
+        assert_eq!(cpu.pc, 0x0040);
+        assert_eq!(cpu.sp, 0xCFFE);
+        assert_eq!(cpu.bus.read_byte(0xCFFE), Some(0x23));
+        assert_eq!(cpu.bus.read_byte(0xCFFF), Some(0xC1));
+        assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0));
+        assert!(!cpu.ime.0);
+    }
+
+    #[test]
+    fn test_step_halt_waits_without_pending_interrupts() {
+        let mut cpu = Cpu::default();
+        cpu.pc = 0xC000;
+        cpu.sp = 0xD000;
+        cpu.halted = true;
+        assert_eq!(cpu.bus.write_byte(0xC000, 0x00), Some(()));
+
+        assert!(cpu.step().is_ok());
+
+        assert!(cpu.halted);
+        assert_eq!(cpu.pc, 0xC000);
+        assert_eq!(cpu.sp, 0xD000);
+    }
+
+    #[test]
+    fn test_step_halt_wakes_with_ime_disabled() {
+        let mut cpu = Cpu::default();
+        cpu.pc = 0xC000;
+        cpu.sp = 0xD000;
+        cpu.halted = true;
+        cpu.ime.0 = false;
+        assert_eq!(cpu.bus.write_byte(0xC000, 0x00), Some(())); // NOP
+        assert_eq!(cpu.bus.write_byte(0xFFFF, 0b0000_0100), Some(()));
+        assert_eq!(cpu.bus.write_byte(0xFF0F, 0b0000_0100), Some(()));
+
+        assert!(cpu.step().is_ok());
+
+        assert!(!cpu.halted);
+        assert_eq!(cpu.pc, 0xC001); // Continues without servicing Timer.
+        assert_eq!(cpu.sp, 0xD000);
+        assert!(!cpu.ime.0);
+        assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b0000_0100));
+    }
+
+    #[test]
+    fn test_step_halt_services_interrupt_with_ime_enabled() {
+        let mut cpu = Cpu::default();
+        cpu.pc = 0xC000;
+        cpu.sp = 0xD000;
+        cpu.halted = true;
+        cpu.ime.0 = true;
+        assert_eq!(cpu.bus.write_byte(0xFFFF, 0b0000_0100), Some(()));
+        assert_eq!(cpu.bus.write_byte(0xFF0F, 0b0000_0100), Some(()));
+
+        assert!(cpu.step().is_ok());
+
+        assert_eq!(cpu.pc, 0x0050); // Timer vector
+        assert_eq!(cpu.sp, 0xCFFE);
+        assert_eq!(cpu.bus.read_byte(0xCFFE), Some(0x00));
+        assert_eq!(cpu.bus.read_byte(0xCFFF), Some(0xC0));
+        assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0));
+        assert!(!cpu.halted);
+        assert!(!cpu.ime.0);
+    }
+
+    #[test]
+    fn test_step_ei_delay_with_interrupt_already_pending() {
+        let mut cpu = Cpu::default();
+        cpu.pc = 0xC000;
+        cpu.sp = 0xD000;
+        cpu.ime.0 = false;
+        assert_eq!(cpu.bus.write_byte(0xC000, 0xFB), Some(())); // EI
+        assert_eq!(cpu.bus.write_byte(0xC001, 0x00), Some(())); // NOP
+        assert_eq!(cpu.bus.write_byte(0xC002, 0x00), Some(())); // NOP: must not execute on service step
+        assert_eq!(cpu.bus.write_byte(0xFFFF, 0b0000_0001), Some(()));
+        assert_eq!(cpu.bus.write_byte(0xFF0F, 0b0000_0001), Some(()));
+
+        assert!(cpu.step().is_ok()); // EI: scheduling only
+        assert_eq!(cpu.pc, 0xC001);
+        assert!(!cpu.ime.0);
+        assert!(cpu.ime.1);
+        assert_eq!(cpu.bus.read_byte(0xFF0F), Some(1));
+
+        assert!(cpu.step().is_ok()); // NOP: completes EI delay
+        assert_eq!(cpu.pc, 0xC002);
+        assert!(cpu.ime.0);
+        assert!(!cpu.ime.1);
+        assert_eq!(cpu.bus.read_byte(0xFF0F), Some(1));
+
+        assert!(cpu.step().is_ok()); // Interrupt service, no NOP at 0xC002
+        assert_eq!(cpu.pc, 0x0040);
+        assert_eq!(cpu.sp, 0xCFFE);
+        assert_eq!(cpu.bus.read_byte(0xCFFE), Some(0x02));
+        assert_eq!(cpu.bus.read_byte(0xCFFF), Some(0xC0));
+        assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0));
+        assert!(!cpu.ime.0);
+    }
+
+    #[test]
+    fn test_step_di_cancels_delayed_ei_with_pending_interrupt() {
+        let mut cpu = Cpu::default();
+        cpu.pc = 0xC000;
+        cpu.sp = 0xD000;
+        assert_eq!(cpu.bus.write_byte(0xC000, 0xFB), Some(())); // EI
+        assert_eq!(cpu.bus.write_byte(0xC001, 0xF3), Some(())); // DI
+        assert_eq!(cpu.bus.write_byte(0xC002, 0x00), Some(())); // NOP
+        assert_eq!(cpu.bus.write_byte(0xFFFF, 0b0000_0001), Some(()));
+        assert_eq!(cpu.bus.write_byte(0xFF0F, 0b0000_0001), Some(()));
+
+        assert!(cpu.step().is_ok()); // EI
+        assert!(!cpu.ime.0);
+        assert!(cpu.ime.1);
+
+        assert!(cpu.step().is_ok()); // DI
+        assert_eq!(cpu.pc, 0xC002);
+        assert!(!cpu.ime.0);
+        assert!(!cpu.ime.1);
+
+        assert!(cpu.step().is_ok()); // NOP, no interrupt service
+        assert_eq!(cpu.pc, 0xC003);
+        assert_eq!(cpu.sp, 0xD000);
+        assert_eq!(cpu.bus.read_byte(0xFF0F), Some(1));
+    }
+
+    #[test]
+    fn test_step_propagates_interrupt_stack_error() {
+        let mut cpu = Cpu::default();
+        cpu.pc = 0xC123;
+        cpu.sp = 0xFE01; // First push write targets unsupported OAM at 0xFE00.
+        cpu.ime.0 = true;
+        assert_eq!(cpu.bus.write_byte(0xFFFF, 0b0000_0001), Some(()));
+        assert_eq!(cpu.bus.write_byte(0xFF0F, 0b0000_0001), Some(()));
+
+        assert_eq!(cpu.step().unwrap_err().kind(), ErrorKind::Unsupported);
+        assert_eq!(cpu.pc, 0xC123);
+        assert_eq!(cpu.sp, 0xFE00);
+        assert!(!cpu.ime.0);
+    }
+
+    #[test]
+    fn test_step_halt_instruction_stops_following_fetch() {
+        let mut cpu = Cpu::default();
+        cpu.pc = 0xC000;
+        assert_eq!(cpu.bus.write_byte(0xC000, 0x76), Some(())); // HALT
+        assert_eq!(cpu.bus.write_byte(0xC001, 0x00), Some(())); // NOP
+
+        assert!(cpu.step().is_ok());
+        assert_eq!(cpu.pc, 0xC001);
+        assert!(cpu.halted);
+
+        assert!(cpu.step().is_ok());
+        assert_eq!(cpu.pc, 0xC001);
+        assert!(cpu.halted);
     }
 }
