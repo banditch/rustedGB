@@ -2,6 +2,7 @@ use crate::{bus::Bus, reg::Register};
 use std::io::{Error, ErrorKind};
 mod cb;
 mod instructor;
+mod interrupt;
 
 #[derive(Debug, Clone, Copy)]
 enum IntAct {
@@ -287,17 +288,16 @@ mod tests {
     #[test]
     fn test_fetch_hram_boundary() {
         let mut cpu = Cpu::default();
+        cpu.pc = 0xFFFE;
 
-        cpu.bus.write_byte(0xFFFE, 0x77);
-        cpu.set_pc(0xFFFE);
+        cpu.bus.write_byte(0xFFFE, 0x42);
+        cpu.bus.write_byte(0xFFFF, 0xA5);
 
-        assert_eq!(cpu.fetch().unwrap(), 0x77);
+        assert_eq!(cpu.fetch().unwrap(), 0x42);
         assert_eq!(cpu.pc, 0xFFFF);
 
-        // Interrupt Enable register is not implemented yet.
-        assert_eq!(cpu.fetch().unwrap_err().kind(), ErrorKind::UnexpectedEof);
-
-        assert_eq!(cpu.pc, 0xFFFF);
+        assert_eq!(cpu.fetch().unwrap(), 0xA5);
+        assert_eq!(cpu.pc, 0x0000);
     }
 
     #[test]
