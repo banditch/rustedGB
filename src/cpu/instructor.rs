@@ -10,8 +10,7 @@ pub(super) fn read_operand(cpu: &mut Cpu, opr: u3) -> Result<u8, Error> {
         Ok(cpu.reg.get_reg(u3::new(0)))
     } else if opr == u3::new(0b110) {
         Ok(cpu
-            .bus
-            .read_byte(cpu.reg.get_pair(opr))
+            .read_mem(cpu.reg.get_pair(opr))
             .ok_or(Error::new(ErrorKind::InvalidData, "could not read operand"))?)
     } else {
         Ok(cpu.reg.get_reg(opr + u3::new(2)))
@@ -22,12 +21,10 @@ pub(super) fn write_operand(cpu: &mut Cpu, opr: u3, val: u8) -> Result<(), Error
     if opr == u3::new(0b111) {
         cpu.reg.set_reg(u3::new(0), val)
     } else if opr == u3::new(0b110) {
-        cpu.bus
-            .write_byte(cpu.reg.get_pair(opr), val)
-            .ok_or(Error::new(
-                ErrorKind::InvalidData,
-                "could not write operand",
-            ))?
+        cpu.write_mem(cpu.reg.get_pair(opr), val).ok_or(Error::new(
+            ErrorKind::InvalidData,
+            "could not write operand",
+        ))?
     } else {
         cpu.reg.set_reg(opr + u3::new(2), val)
     }
@@ -48,6 +45,7 @@ impl Instructor for Cpu {
             0x08 => ld_a16_sp(self),
             0x10 => Ok({
                 self.fetch()?;
+                self.t -= 4;
                 self.stopped = true;
             }),
             0x0F => rrca(self),
@@ -91,7 +89,10 @@ impl Instructor for Cpu {
                 int = IntAct::Ei
             }),
             0xF8 => ld_hl_sp(self),
-            0xF9 => Ok(self.sp = self.reg.get_pair(u3::new(6))),
+            0xF9 => Ok({
+                self.sp = self.reg.get_pair(u3::new(6));
+                self.t += 4
+            }),
             0xD9 => reti(self),
             0xC2..=0xDA if (byte & 0xE7) == 0xC2 => c_abs_jump(self, &byte),
             0xC0..=0xD8 if (byte & 0xE7) == 0xC0 => cond_ret(self, &byte),
@@ -193,7 +194,8 @@ fn c_rel_jump(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
             cpu.pc.wrapping_add(jmp.abs() as u16)
         } else {
             cpu.pc.wrapping_sub(jmp.abs() as u16)
-        }
+        };
+        cpu.t += 4;
     }
     match byte {
         0x18 => jump(cpu, jmp),
@@ -271,6 +273,7 @@ fn add_16(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     cpu.reg.flags.h = (hl & 0x0FFF) + (src & 0x0FFF) > 0x0FFF;
     cpu.reg.flags.c = (hl as u32) + (src as u32) > 0xFFFF;
     cpu.reg.update_flag_reg();
+    cpu.t += 4;
     Ok(cpu.reg.set_pair(u3::new(6), hl.wrapping_add(src)))
 }
 
@@ -292,20 +295,17 @@ fn indirect_load(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
 
     if (byte & 0x0F) == 0x2 {
         //MEM = A
-        cpu.bus
-            .write_byte(addr, cpu.reg.get_reg(u3::new(0)))
+        cpu.write_mem(addr, cpu.reg.get_reg(u3::new(0)))
             .ok_or(Error::new(
                 ErrorKind::Unsupported,
                 "memory region not suported yet",
             ))?
     } else {
-        cpu.reg.set_reg(
-            u3::new(0),
-            cpu.bus.read_byte(addr).ok_or(Error::new(
-                ErrorKind::Unsupported,
-                "memory region not suported yet",
-            ))?,
-        )
+        let val = cpu.read_mem(addr).ok_or(Error::new(
+            ErrorKind::Unsupported,
+            "memory region not suported yet",
+        ))?;
+        cpu.reg.set_reg(u3::new(0), val)
     }
 
     Ok(())
@@ -313,6 +313,7 @@ fn indirect_load(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
 
 fn inc_dec_16(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     let (op, pair): (bool, u8) = (((byte & 0b00001000) >> 3) == 0, (byte & 0b00110000) >> 4);
+    cpu.t += 4;
     match pair {
         0b00..=0b10 => Ok(cpu.reg.set_pair(
             u3::new(2 + 2 * pair),
@@ -447,30 +448,28 @@ fn arithmetic_unit(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
 fn stack_op(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     fn push(cpu: &mut Cpu, reg: u3) -> Result<(), Error> {
         cpu.sp = cpu.sp.wrapping_sub(1);
-        cpu.bus
-            .write_byte(cpu.sp, cpu.reg.get_reg(reg))
+        cpu.write_mem(cpu.sp, cpu.reg.get_reg(reg))
             .ok_or(Error::new(
                 ErrorKind::Unsupported,
                 "memory region not suported yet",
             ))?;
         cpu.sp = cpu.sp.wrapping_sub(1);
-        cpu.bus
-            .write_byte(cpu.sp, cpu.reg.get_reg(reg + u3::new(1)))
+        cpu.write_mem(cpu.sp, cpu.reg.get_reg(reg + u3::new(1)))
             .ok_or(Error::new(
                 ErrorKind::Unsupported,
                 "memory region not suported yet",
             ))?;
-
+        cpu.t += 4;
         Ok(())
     }
     fn pop(cpu: &mut Cpu, reg: u3) -> Result<(), Error> {
         let mut byte: u16 = 0x0;
-        byte |= cpu.bus.read_byte(cpu.sp).ok_or(Error::new(
+        byte |= cpu.read_mem(cpu.sp).ok_or(Error::new(
             ErrorKind::Unsupported,
             "memory region not suported yet",
         ))? as u16;
         cpu.sp = cpu.sp.wrapping_add(1);
-        byte |= (cpu.bus.read_byte(cpu.sp).ok_or(Error::new(
+        byte |= (cpu.read_mem(cpu.sp).ok_or(Error::new(
             ErrorKind::Unsupported,
             "memory region not suported yet",
         ))? as u16)
@@ -518,18 +517,19 @@ fn stack_op(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
 
 fn uncond_ret(cpu: &mut Cpu) -> Result<(), Error> {
     let mut byte: u16 = 0x0;
-    byte |= cpu.bus.read_byte(cpu.sp).ok_or(Error::new(
+    byte |= cpu.read_mem(cpu.sp).ok_or(Error::new(
         ErrorKind::Unsupported,
         "memory region not suported yet",
     ))? as u16;
     cpu.sp = cpu.sp.wrapping_add(1);
-    byte |= (cpu.bus.read_byte(cpu.sp).ok_or(Error::new(
+    byte |= (cpu.read_mem(cpu.sp).ok_or(Error::new(
         ErrorKind::Unsupported,
         "memory region not suported yet",
     ))? as u16)
         << 8;
     cpu.sp = cpu.sp.wrapping_add(1);
     cpu.pc = byte;
+    cpu.t += 4;
     Ok(())
 }
 
@@ -537,25 +537,26 @@ fn uncond_call(cpu: &mut Cpu) -> Result<(), Error> {
     let (low, high): (u8, u8) = (cpu.fetch()?, cpu.fetch()?);
 
     cpu.sp = cpu.sp.wrapping_sub(1);
-    cpu.bus
-        .write_byte(cpu.sp, (cpu.pc >> 8) as u8)
+    cpu.write_mem(cpu.sp, (cpu.pc >> 8) as u8)
         .ok_or(Error::new(
             ErrorKind::Unsupported,
             "memory region not suported yet",
         ))?;
     cpu.sp = cpu.sp.wrapping_sub(1);
-    cpu.bus
-        .write_byte(cpu.sp, (cpu.pc & 0xFF) as u8)
+    cpu.write_mem(cpu.sp, (cpu.pc & 0xFF) as u8)
         .ok_or(Error::new(
             ErrorKind::Unsupported,
             "memory region not suported yet",
         ))?;
 
     cpu.pc = (high as u16) << 8 | low as u16;
+
+    cpu.t += 4;
     Ok(())
 }
 
 fn cond_ret(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    cpu.t += 4;
     let sel = (byte & 0x18) >> 3;
     match sel {
         0b00 => {
@@ -613,28 +614,27 @@ fn cond_call(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     }
 
     cpu.sp = cpu.sp.wrapping_sub(1);
-    cpu.bus
-        .write_byte(cpu.sp, (cpu.pc >> 8) as u8)
+    cpu.write_mem(cpu.sp, (cpu.pc >> 8) as u8)
         .ok_or(Error::new(
             ErrorKind::Unsupported,
             "memory region not suported yet",
         ))?;
     cpu.sp = cpu.sp.wrapping_sub(1);
-    cpu.bus
-        .write_byte(cpu.sp, (cpu.pc & 0xFF) as u8)
+    cpu.write_mem(cpu.sp, (cpu.pc & 0xFF) as u8)
         .ok_or(Error::new(
             ErrorKind::Unsupported,
             "memory region not suported yet",
         ))?;
 
     cpu.pc = (high as u16) << 8 | low as u16;
-
+    cpu.t += 4;
     Ok(())
 }
 
 fn abs_jump(cpu: &mut Cpu) -> Result<(), Error> {
     let (low, high): (u8, u8) = (cpu.fetch()?, cpu.fetch()?);
     cpu.pc = (high as u16) << 8 | low as u16;
+    cpu.t += 4;
     Ok(())
 }
 
@@ -666,6 +666,7 @@ fn c_abs_jump(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
         _ => unreachable!(),
     }
     cpu.pc = (high as u16) << 8 | low as u16;
+    cpu.t += 4;
     Ok(())
 }
 
@@ -751,16 +752,15 @@ fn immediate_alu(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
 }
 
 fn restart(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
+    cpu.t += 4;
     cpu.sp = cpu.sp.wrapping_sub(1);
-    cpu.bus
-        .write_byte(cpu.sp, (cpu.pc >> 8) as u8)
+    cpu.write_mem(cpu.sp, (cpu.pc >> 8) as u8)
         .ok_or(Error::new(
             ErrorKind::Unsupported,
             "memory region not suported yet",
         ))?;
     cpu.sp = cpu.sp.wrapping_sub(1);
-    cpu.bus
-        .write_byte(cpu.sp, (cpu.pc & 0xFF) as u8)
+    cpu.write_mem(cpu.sp, (cpu.pc & 0xFF) as u8)
         .ok_or(Error::new(
             ErrorKind::Unsupported,
             "memory region not suported yet",
@@ -772,14 +772,12 @@ fn restart(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
 fn ld_a16_sp(cpu: &mut Cpu) -> Result<(), Error> {
     let (low, high): (u8, u8) = (cpu.fetch()?, cpu.fetch()?);
     let addr = (high as u16) << 8 | low as u16;
-    cpu.bus
-        .write_byte(addr, (cpu.sp & 0xFF) as u8)
+    cpu.write_mem(addr, (cpu.sp & 0xFF) as u8)
         .ok_or(Error::new(
             ErrorKind::Unsupported,
             "memory region not suported yet",
         ))?;
-    cpu.bus
-        .write_byte(addr.wrapping_add(1), ((cpu.sp & 0xFF00) >> 8) as u8)
+    cpu.write_mem(addr.wrapping_add(1), ((cpu.sp & 0xFF00) >> 8) as u8)
         .ok_or(Error::new(
             ErrorKind::Unsupported,
             "memory region not suported yet",
@@ -795,6 +793,7 @@ fn add_sp(cpu: &mut Cpu) -> Result<(), Error> {
     cpu.reg.flags.h = ((sp & 0x0F) + (val as u8 & 0x0F) as u16) > 0x0F;
     cpu.reg.flags.c = ((sp & 0xFF) + (val as u8 & 0xFF) as u16) > 0xFF;
     cpu.reg.update_flag_reg();
+    cpu.t += 8;
     Ok(())
 }
 
@@ -807,6 +806,7 @@ fn ld_hl_sp(cpu: &mut Cpu) -> Result<(), Error> {
     cpu.reg.flags.h = ((sp & 0x0F) + (val as u8 & 0x0F) as u16) > 0x0F;
     cpu.reg.flags.c = ((sp & 0xFF) + (val as u8 & 0xFF) as u16) > 0xFF;
     cpu.reg.update_flag_reg();
+    cpu.t += 4;
     Ok(())
 }
 
@@ -814,8 +814,7 @@ fn mem_trans(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     match byte {
         0xE0 => {
             let off = cpu.fetch()?;
-            cpu.bus
-                .write_byte(0xFF00 + off as u16, cpu.reg.get_reg(u3::new(0)))
+            cpu.write_mem(0xFF00 + off as u16, cpu.reg.get_reg(u3::new(0)))
                 .ok_or(Error::new(
                     ErrorKind::Unsupported,
                     "memory region not suported yet",
@@ -823,18 +822,15 @@ fn mem_trans(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
         }
         0xF0 => {
             let off = cpu.fetch()?;
-            cpu.reg.set_reg(
-                u3::new(0),
-                cpu.bus.read_byte(0xFF00 + off as u16).ok_or(Error::new(
-                    ErrorKind::Unsupported,
-                    "memory region not suported yet",
-                ))?,
-            );
+            let val = cpu.read_mem(0xFF00 + off as u16).ok_or(Error::new(
+                ErrorKind::Unsupported,
+                "memory region not suported yet",
+            ))?;
+            cpu.reg.set_reg(u3::new(0), val);
         }
         0xE2 => {
             let off = cpu.reg.get_reg(u3::new(3));
-            cpu.bus
-                .write_byte(0xFF00 + off as u16, cpu.reg.get_reg(u3::new(0)))
+            cpu.write_mem(0xFF00 + off as u16, cpu.reg.get_reg(u3::new(0)))
                 .ok_or(Error::new(
                     ErrorKind::Unsupported,
                     "memory region not suported yet",
@@ -842,8 +838,7 @@ fn mem_trans(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
         }
         0xEA => {
             let (low, high): (u8, u8) = (cpu.fetch()?, cpu.fetch()?);
-            cpu.bus
-                .write_byte((high as u16) << 8 | low as u16, cpu.reg.get_reg(u3::new(0)))
+            cpu.write_mem((high as u16) << 8 | low as u16, cpu.reg.get_reg(u3::new(0)))
                 .ok_or(Error::new(
                     ErrorKind::Unsupported,
                     "memory region not suported yet",
@@ -851,25 +846,21 @@ fn mem_trans(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
         }
         0xF2 => {
             let off = cpu.reg.get_reg(u3::new(3));
-            cpu.reg.set_reg(
-                u3::new(0),
-                cpu.bus.read_byte(0xFF00 + off as u16).ok_or(Error::new(
-                    ErrorKind::Unsupported,
-                    "memory region not suported yet",
-                ))?,
-            );
+            let val = cpu.read_mem(0xFF00 + off as u16).ok_or(Error::new(
+                ErrorKind::Unsupported,
+                "memory region not suported yet",
+            ))?;
+            cpu.reg.set_reg(u3::new(0), val);
         }
         0xFA => {
             let (low, high): (u8, u8) = (cpu.fetch()?, cpu.fetch()?);
-            cpu.reg.set_reg(
-                u3::new(0),
-                cpu.bus
-                    .read_byte((high as u16) << 8 | low as u16)
-                    .ok_or(Error::new(
-                        ErrorKind::Unsupported,
-                        "memory region not suported yet",
-                    ))?,
-            );
+            let val = cpu
+                .read_mem((high as u16) << 8 | low as u16)
+                .ok_or(Error::new(
+                    ErrorKind::Unsupported,
+                    "memory region not suported yet",
+                ))?;
+            cpu.reg.set_reg(u3::new(0), val);
         }
         _ => unreachable!(),
     }
