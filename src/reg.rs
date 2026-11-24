@@ -17,10 +17,19 @@ use ux::*;
 /// get_pair(u3) -> u16
 /// set_reg(u3, u8)
 /// get_pair(u3, u16)
+///
+#[derive(Debug, Default)]
+pub struct Flags {
+    pub z: bool,
+    pub n: bool,
+    pub h: bool,
+    pub c: bool,
+}
 
 #[derive(Debug, Default)]
 pub struct Register {
     reg: [u8; 8],
+    pub flags: Flags,
 }
 
 impl Register {
@@ -47,6 +56,22 @@ impl Register {
         }
         self.set_reg(idx, (val >> 8) as u8);
         self.set_reg(idx + u3::new(1), (val & 0x00FF) as u8);
+    }
+
+    pub fn update_flags(&mut self) {
+        let f = self.get_reg(u3::new(1));
+        self.flags.z = f & 0b10000000 != 0;
+        self.flags.n = f & 0b01000000 != 0;
+        self.flags.h = f & 0b00100000 != 0;
+        self.flags.c = f & 0b00010000 != 0;
+    }
+
+    pub fn update_flag_reg(&mut self) {
+        let mut byte = (self.flags.z as u8) << 7;
+        byte |= (self.flags.n as u8) << 6;
+        byte |= (self.flags.h as u8) << 5;
+        byte |= (self.flags.c as u8) << 4;
+        self.set_reg(u3::new(1), byte);
     }
 }
 

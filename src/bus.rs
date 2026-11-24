@@ -1,5 +1,3 @@
-use std::fmt::Debug;
-
 use crate::cartridge::Cartridge;
 
 const REGIONS: [(u16, u16); 10] = [
@@ -20,24 +18,24 @@ pub struct Bus {
     car: Cartridge,
     wram: [u8; 8192],
     hram: [u8; 127],
+    iereg: u8,
+    ifreg: u8,
 }
 
 impl Default for Bus {
     fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Bus {
-    pub fn new() -> Bus {
         Bus {
             car: Cartridge::new(),
             wram: [0x0; 8192],
             hram: [0x0; 127],
+            iereg: 0x0,
+            ifreg: 0x0,
         }
     }
+}
 
-    pub fn read_byte(&mut self, addr: u16) -> Option<u8> {
+impl Bus {
+    pub fn read_byte(&self, addr: u16) -> Option<u8> {
         match get_region(addr) {
             (0x0000, 0x7FFF) => self.car.read_byte(addr), // C ROM,
             (0x8000, 0x9FFF) => None,                     // VRAM,
@@ -46,9 +44,12 @@ impl Bus {
             (0xE000, 0xFDFF) => Some(self.wram[(addr - 0xE000) as usize]), // WRAM ECHO,
             (0xFE00, 0xFE9F) => None,                     // OAM,
             (0xFEA0, 0xFEFF) => None,                     // UNUSABLE,
-            (0xFF00, 0xFF7F) => None,                     // IO REG,
+            (0xFF00, 0xFF7F) => match addr {
+                0xFF0F => Some(self.ifreg),
+                _ => None,
+            }, // IO REG,
             (0xFF80, 0xFFFE) => Some(self.hram[(addr - 0xFF80) as usize]), // HRAM
-            (0xFFFF, 0xFFFF) => None,                     // INTERRUPT ENABLE,
+            (0xFFFF, 0xFFFF) => Some(self.iereg),         // INTERRUPT ENABLE,
             _ => None,
         }
     }
@@ -62,9 +63,12 @@ impl Bus {
             (0xE000, 0xFDFF) => Some(self.wram[(addr - 0xE000) as usize] = byte), // WRAM ECHO,
             (0xFE00, 0xFE9F) => None, // OAM,
             (0xFEA0, 0xFEFF) => None, // UNUSABLE,
-            (0xFF00, 0xFF7F) => None, // IO REG,
+            (0xFF00, 0xFF7F) => match addr {
+                0xFF0F => Some(self.ifreg = byte),
+                _ => None,
+            }, // IO REG,
             (0xFF80, 0xFFFE) => Some(self.hram[(addr - 0xFF80) as usize] = byte), // HRAM
-            (0xFFFF, 0xFFFF) => None, // INTERRUPT ENABLE,
+            (0xFFFF, 0xFFFF) => Some(self.iereg = byte), // INTERRUPT ENABLE,
             _ => None,
         }
     }
@@ -95,7 +99,7 @@ mod tests {
 
     #[test]
     fn test_write_read() {
-        let mut bus = Bus::new();
+        let mut bus = Bus::default();
 
         assert_eq!(bus.write_byte(0xC123, 0x42), Some(()));
         assert_eq!(bus.read_byte(0xC123), Some(0x42));
@@ -112,12 +116,12 @@ mod tests {
         assert_eq!(bus.read_byte(0xFFFE), Some(0xFF));
 
         assert_eq!(bus.read_byte(0x8000), None);
-        assert_eq!(bus.write_byte(0xFFFF, 0x42), None);
+        assert_eq!(bus.write_byte(0xFFFF, 0x42), Some(()));
     }
 
     #[test]
     fn test_wram_boundaries() {
-        let mut bus = Bus::new();
+        let mut bus = Bus::default();
 
         for (addr, value) in [
             (0xC000, 0x11),
@@ -132,7 +136,7 @@ mod tests {
 
     #[test]
     fn test_echo_mirroring() {
-        let mut bus = Bus::new();
+        let mut bus = Bus::default();
 
         for (wram, echo, value) in [
             (0xC000, 0xE000, 0x12),
@@ -153,7 +157,7 @@ mod tests {
 
     #[test]
     fn test_wram_non_mirrored_region() {
-        let mut bus = Bus::new();
+        let mut bus = Bus::default();
 
         // Echo RAM only mirrors C000-DDFF.
         bus.write_byte(0xC000, 0x11);
@@ -171,7 +175,7 @@ mod tests {
 
     #[test]
     fn test_hram_boundaries_and_isolation() {
-        let mut bus = Bus::new();
+        let mut bus = Bus::default();
 
         bus.write_byte(0xFF80, 0xAA);
         bus.write_byte(0xFFFE, 0xBB);
@@ -185,19 +189,39 @@ mod tests {
 
     #[test]
     fn test_unsupported_regions() {
-        let mut bus = Bus::new();
+        let mut bus = Bus::default();
 
-        for addr in [
-            0x8000, 0x9FFF, // VRAM
-            0xA000, 0xBFFF, // Cartridge RAM
-            0xFE00, 0xFE9F, // OAM
-            0xFEA0, 0xFEFF, // Unusable
-            0xFF00, 0xFF7F, // I/O
-            0xFFFF, // Interrupt enable
-        ] {
-            assert_eq!(bus.read_byte(addr), None);
-            assert_eq!(bus.write_byte(addr, 0x42), None);
+        for addr in [0x8000, 0xA000, 0xFE00, 0xFEA0, 0xFF7F] {
+            assert_eq!(
+                bus.read_byte(addr),
+                None,
+                "Address {addr:#06X} should be unsupported"
+            );
+
+            assert_eq!(
+                bus.write_byte(addr, 0x42),
+                None,
+                "Address {addr:#06X} should reject writes"
+            );
         }
+    }
+
+    #[test]
+    fn test_interrupt_registers_read_write() {
+        let mut bus = Bus::default();
+
+        assert_eq!(bus.read_byte(0xFFFF), Some(0));
+        assert_eq!(bus.read_byte(0xFF0F), Some(0));
+
+        assert_eq!(bus.write_byte(0xFFFF, 0x1F), Some(()));
+        assert_eq!(bus.write_byte(0xFF0F, 0x15), Some(()));
+
+        assert_eq!(bus.read_byte(0xFFFF), Some(0x1F));
+        assert_eq!(bus.read_byte(0xFF0F), Some(0x15));
+
+        // The registers must remain independent.
+        assert_eq!(bus.write_byte(0xFFFF, 0x03), Some(()));
+        assert_eq!(bus.read_byte(0xFF0F), Some(0x15));
     }
 
     #[test]
@@ -221,6 +245,8 @@ mod tests {
             car,
             wram: [0; 8192],
             hram: [0; 127],
+            iereg: 0x0,
+            ifreg: 0x0,
         }
     }
 
