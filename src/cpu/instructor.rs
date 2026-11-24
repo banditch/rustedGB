@@ -915,7 +915,7 @@ mod tests {
 
         cpu.pc = 0x8000;
 
-        assert_eq!(cpu.step().unwrap_err().kind(), ErrorKind::UnexpectedEof);
+        assert_eq!(cpu.step().unwrap_err().kind(), ErrorKind::InvalidData);
 
         assert_eq!(cpu.pc, 0x8000);
     }
@@ -1353,7 +1353,7 @@ mod tests {
         cpu.reg.set_reg(u3::new(2), 0x42);
         cpu.reg.set_reg(u3::new(1), 0xB0);
 
-        assert_eq!(cpu.step().unwrap_err().kind(), ErrorKind::UnexpectedEof);
+        assert_eq!(cpu.step().unwrap_err().kind(), ErrorKind::InvalidData);
 
         // Opcode fetched; immediate byte could not be fetched.
         assert_eq!(cpu.pc, 0xFE00);
@@ -1749,7 +1749,7 @@ mod tests {
 
                 assert_eq!(
                     cpu.step().unwrap_err().kind(),
-                    ErrorKind::UnexpectedEof,
+                    ErrorKind::InvalidData,
                     "Wrong error: opcode {opcode:#04X}, \
                      high_byte={fail_on_high_byte}"
                 );
@@ -2438,7 +2438,7 @@ mod tests {
 
             assert_eq!(
                 cpu.step().unwrap_err().kind(),
-                ErrorKind::UnexpectedEof,
+                ErrorKind::InvalidData,
                 "Wrong error for opcode {opcode:#04X}"
             );
 
@@ -3269,7 +3269,7 @@ mod tests {
 
                 assert_eq!(
                     error.kind(),
-                    ErrorKind::UnexpectedEof,
+                    ErrorKind::InvalidData,
                     "opcode={opcode:#04X}, PC={start_pc:#06X}"
                 );
 
@@ -3581,7 +3581,7 @@ mod tests {
 
                 assert_eq!(
                     error.kind(),
-                    ErrorKind::UnexpectedEof,
+                    ErrorKind::InvalidData,
                     "opcode={opcode:#04X}, start={start_pc:#06X}"
                 );
 
@@ -4089,7 +4089,7 @@ mod tests {
 
             assert_eq!(
                 error.kind(),
-                ErrorKind::UnexpectedEof,
+                ErrorKind::InvalidData,
                 "Wrong error for opcode {opcode:#04X}"
             );
 
@@ -4352,7 +4352,7 @@ mod tests {
 
             assert_eq!(
                 error.kind(),
-                ErrorKind::UnexpectedEof,
+                ErrorKind::InvalidData,
                 "opcode={opcode:#04X}, start_pc={start_pc:#06X}"
             );
 
@@ -4758,7 +4758,7 @@ mod tests {
 
             assert_eq!(
                 error.kind(),
-                ErrorKind::UnexpectedEof,
+                ErrorKind::InvalidData,
                 "opcode={opcode:#04X}, start_pc={start_pc:#06X}"
             );
 
@@ -4988,7 +4988,7 @@ mod tests {
 
         cpu.bus.write_byte(0xFDFF, 0x10);
 
-        assert_eq!(cpu.step().unwrap_err().kind(), ErrorKind::UnexpectedEof);
+        assert_eq!(cpu.step().unwrap_err().kind(), ErrorKind::InvalidData);
 
         assert_eq!(cpu.pc, 0xFE00);
         assert!(!cpu.stopped);

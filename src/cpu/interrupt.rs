@@ -1,6 +1,6 @@
-use std::io::{Error, ErrorKind};
-
 use crate::cpu::Cpu;
+
+use std::io::{Error, ErrorKind};
 
 #[derive(Clone, Copy)]
 pub enum IntType {
@@ -15,7 +15,7 @@ pub trait Interrupt {
     fn pending(&self) -> Result<Vec<IntType>, Error>;
     fn highest(&self, pen: Vec<IntType>) -> Option<IntType>;
     fn service(&mut self, int: IntType) -> Result<(), Error>;
-    fn handle(&mut self) -> Result<(), Error>;
+    fn handle(&mut self) -> Result<bool, Error>;
 }
 
 impl Interrupt for Cpu {
@@ -86,7 +86,7 @@ impl Interrupt for Cpu {
         Ok(())
     }
 
-    fn handle(&mut self) -> Result<(), Error> {
+    fn handle(&mut self) -> Result<bool, Error> {
         let pen = self.pending()?;
         if !pen.is_empty() {
             if self.ime.0 == false {
@@ -96,10 +96,11 @@ impl Interrupt for Cpu {
                     ErrorKind::InvalidData,
                     "error fetching highest interrupt",
                 ))?)?;
+                return Ok(true);
             }
         }
 
-        Ok(())
+        Ok(false)
     }
 }
 
