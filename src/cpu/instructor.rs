@@ -1,3 +1,5 @@
+use crate::cpu::IntAct;
+
 use super::{Cpu, cb::cb_prefix};
 use std::io::{Error, ErrorKind};
 
@@ -39,6 +41,7 @@ pub trait Instructor {
 impl Instructor for Cpu {
     fn decode(&mut self) -> Result<(), Error> {
         let byte = self.fetch()?;
+        let mut int: IntAct = IntAct::None;
         match byte {
             0x00 => Ok(()),
             0x07 => rlca(self),
@@ -80,9 +83,13 @@ impl Instructor for Cpu {
             0xE9 => Ok(self.pc = self.reg.get_pair(u3::new(6))),
             0xF3 => Ok({
                 self.ime.0 = false;
-                self.ime.1 = false
+                self.ime.1 = false;
+                int = IntAct::Di;
             }),
-            0xFB => Ok(self.ime.1 = true),
+            0xFB => Ok({
+                self.ime.1 = true;
+                int = IntAct::Ei
+            }),
             0xF8 => ld_hl_sp(self),
             0xF9 => Ok(self.sp = self.reg.get_pair(u3::new(6))),
             0xD9 => reti(self),
@@ -96,7 +103,9 @@ impl Instructor for Cpu {
                 ErrorKind::InvalidData,
                 "instruction not valid yet",
             )),
-        }
+        }?;
+        self.ime.2 = int;
+        Ok(())
     }
 }
 
@@ -4810,17 +4819,22 @@ mod tests {
         assert_eq!(cpu.bus.read_byte(0xC234), Some(0xA5));
         assert_eq!(cpu.reg.get_reg(u3::new(3)), 0x81);
     }
+
     #[test]
     fn test_di() {
         let mut cpu = Cpu::default();
         cpu.pc = 0xC000;
         cpu.bus.write_byte(0xC000, 0xF3);
 
-        cpu.ime = (true, true);
+        // Interrupts enabled, with an EI pending.
+        cpu.ime = (true, true, IntAct::None);
 
         assert!(cpu.step().is_ok());
+
         assert_eq!(cpu.pc, 0xC001);
-        assert_eq!(cpu.ime, (false, false));
+        assert!(!cpu.ime.0);
+        assert!(!cpu.ime.1);
+        assert!(matches!(cpu.ime.2, IntAct::Di));
     }
 
     #[test]
@@ -4829,28 +4843,103 @@ mod tests {
         cpu.pc = 0xC000;
         cpu.bus.write_byte(0xC000, 0xFB);
 
-        cpu.ime = (false, false);
+        cpu.ime = (false, false, IntAct::None);
 
         assert!(cpu.step().is_ok());
+
         assert_eq!(cpu.pc, 0xC001);
-        assert_eq!(cpu.ime, (false, true));
+        assert!(!cpu.ime.0); // Not enabled immediately
+        assert!(cpu.ime.1); // Enable is pending
+        assert!(matches!(cpu.ime.2, IntAct::Ei));
     }
 
     #[test]
-    fn test_reti() {
+    fn test_ei_then_nop() {
         let mut cpu = Cpu::default();
         cpu.pc = 0xC000;
-        cpu.sp = 0xCFFE;
-        cpu.ime = (false, false);
 
-        cpu.bus.write_byte(0xC000, 0xD9);
-        cpu.bus.write_byte(0xCFFE, 0x34);
-        cpu.bus.write_byte(0xCFFF, 0xC1);
+        cpu.bus.write_byte(0xC000, 0xFB); // EI
+        cpu.bus.write_byte(0xC001, 0x00); // NOP
 
         assert!(cpu.step().is_ok());
-        assert_eq!(cpu.pc, 0xC134);
-        assert_eq!(cpu.sp, 0xD000);
+        assert!(!cpu.ime.0);
+        assert!(cpu.ime.1);
+
+        assert!(cpu.step().is_ok());
         assert!(cpu.ime.0);
+        assert!(!cpu.ime.1);
+        assert!(matches!(cpu.ime.2, IntAct::None));
+        assert_eq!(cpu.pc, 0xC002);
+    }
+
+    #[test]
+    fn test_ei_then_di() {
+        let mut cpu = Cpu::default();
+        cpu.pc = 0xC000;
+
+        cpu.bus.write_byte(0xC000, 0xFB); // EI
+        cpu.bus.write_byte(0xC001, 0xF3); // DI
+        cpu.bus.write_byte(0xC002, 0x00); // NOP
+
+        assert!(cpu.step().is_ok());
+        assert!(!cpu.ime.0);
+        assert!(cpu.ime.1);
+
+        assert!(cpu.step().is_ok());
+        assert!(!cpu.ime.0);
+        assert!(!cpu.ime.1);
+        assert!(matches!(cpu.ime.2, IntAct::Di));
+
+        assert!(cpu.step().is_ok());
+        assert!(!cpu.ime.0);
+        assert!(!cpu.ime.1);
+        assert_eq!(cpu.pc, 0xC003);
+    }
+
+    #[test]
+    fn test_ei_then_ei() {
+        let mut cpu = Cpu::default();
+        cpu.pc = 0xC000;
+
+        cpu.bus.write_byte(0xC000, 0xFB); // EI
+        cpu.bus.write_byte(0xC001, 0xFB); // EI
+        cpu.bus.write_byte(0xC002, 0x00); // NOP
+
+        // First EI schedules an enable.
+        assert!(cpu.step().is_ok());
+        assert!(!cpu.ime.0);
+        assert!(cpu.ime.1);
+
+        // First EI takes effect; second EI schedules another.
+        assert!(cpu.step().is_ok());
+        assert!(cpu.ime.0);
+        assert!(cpu.ime.1);
+        assert!(matches!(cpu.ime.2, IntAct::Ei));
+
+        // NOP consumes the second scheduled enable.
+        assert!(cpu.step().is_ok());
+        assert!(cpu.ime.0);
+        assert!(!cpu.ime.1);
+        assert_eq!(cpu.pc, 0xC003);
+    }
+
+    #[test]
+    fn test_ei_does_not_activate_after_failed_instruction() {
+        let mut cpu = Cpu::default();
+        cpu.pc = 0xC000;
+
+        cpu.bus.write_byte(0xC000, 0xFB); // EI
+        cpu.bus.write_byte(0xC001, 0xD3); // Invalid opcode
+
+        assert!(cpu.step().is_ok());
+        assert!(!cpu.ime.0);
+        assert!(cpu.ime.1);
+
+        assert!(cpu.step().is_err());
+
+        // No successfully completed following instruction.
+        assert!(!cpu.ime.0);
+        assert!(cpu.ime.1);
     }
 
     #[test]

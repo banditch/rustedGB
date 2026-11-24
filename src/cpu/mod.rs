@@ -3,6 +3,13 @@ use std::io::{Error, ErrorKind};
 mod cb;
 mod instructor;
 
+#[derive(Debug, Clone, Copy)]
+enum IntAct {
+    Ei,
+    Di,
+    None,
+}
+
 #[derive(Debug, Default)]
 pub struct Cpu {
     reg: Register,
@@ -11,7 +18,13 @@ pub struct Cpu {
     sp: u16,
     halted: bool,
     stopped: bool,
-    ime: (bool, bool),
+    ime: (bool, bool, IntAct),
+}
+
+impl Default for IntAct {
+    fn default() -> IntAct {
+        return IntAct::None;
+    }
 }
 
 impl Cpu {
@@ -24,7 +37,27 @@ impl Cpu {
         return Ok(byte);
     }
     fn step(&mut self) -> Result<(), Error> {
-        instructor::Instructor::decode(self)
+        let ie = self.ime.1;
+        instructor::Instructor::decode(self)?;
+        match self.ime.2 {
+            IntAct::Ei => {
+                if ie {
+                    self.ime.0 = true;
+                }
+                self.ime.1 = true;
+            }
+            IntAct::Di => {
+                self.ime.0 = false;
+                self.ime.1 = false;
+            }
+            IntAct::None => {
+                if ie {
+                    self.ime.0 = true;
+                }
+                self.ime.1 = false;
+            }
+        }
+        Ok(())
     }
 }
 
