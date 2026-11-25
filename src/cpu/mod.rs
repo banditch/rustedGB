@@ -1,4 +1,4 @@
-use crate::{bus::Bus, cpu::interrupt::Interrupt, reg::Register};
+use crate::{bus::Bus, cpu::interrupt::Interrupt, cpu::timer::Timer, reg::Register};
 use std::io::{Error, ErrorKind};
 mod cb;
 mod instructor;
@@ -21,7 +21,7 @@ pub struct Cpu {
     halted: bool,
     stopped: bool,
     ime: (bool, bool, IntAct),
-    t: u8,
+    t: (u8, u8),
 }
 
 impl Default for IntAct {
@@ -41,11 +41,11 @@ impl Cpu {
 
     fn step(&mut self) -> Result<u8, Error> {
         let ie = self.ime.1;
-        self.t = 0x0;
+        self.t = (0x0, 0x0);
         if self.handle()? {
-            self.t = 0x14;
+            self.t.0 = 0x14;
         } else if self.halted {
-            self.t = 0x4;
+            self.t.0 = 0x4;
         } else {
             instructor::Instructor::decode(self)?;
             match self.ime.2 {
@@ -67,38 +67,37 @@ impl Cpu {
                 }
             }
         }
-        Ok(self.t)
+        let t = self.t.0;
+        self.tick(t - self.t.1);
+        Ok(t)
     }
 
     fn read_mem(&mut self, addr: u16) -> Option<u8> {
+        self.t.0 += 0x4;
+        self.tick(self.t.0 - self.t.1);
+        self.t.1 = self.t.0;
         let byte = self.bus.read_byte(addr);
         if byte.is_none() {
             return None;
         }
-        self.t += 0x4;
         byte
     }
 
     fn write_mem(&mut self, addr: u16, byte: u8) -> Option<()> {
+        self.t.0 += 0x4;
+        self.tick(self.t.0 - self.t.1);
+        self.t.1 = self.t.0;
         let res = self.bus.write_byte(addr, byte);
         if res.is_none() {
             return None;
         }
-        self.t += 0x4;
         Some(())
     }
 
-    pub(super) fn add(&mut self, bit: u8) -> Result<(), Error> {
+    pub(super) fn add(&mut self, bit: u8) {
         self.bus
-            .write_byte(
-                0xFF0F,
-                self.bus
-                    .read_byte(0xFF0F)
-                    .ok_or(Error::new(ErrorKind::Unsupported, "invalid addr"))?
-                    | 0x1 << bit,
-            )
-            .ok_or(Error::new(ErrorKind::Unsupported, "invalid addr"))?;
-        Ok(())
+            .write_byte(0xFF0F, self.bus.read_byte(0xFF0F).unwrap() | 0x1 << bit)
+            .unwrap();
     }
 }
 

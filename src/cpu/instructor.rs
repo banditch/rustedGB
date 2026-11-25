@@ -44,8 +44,7 @@ impl Instructor for Cpu {
             0x07 => rlca(self),
             0x08 => ld_a16_sp(self),
             0x10 => Ok({
-                self.fetch()?;
-                self.t -= 4;
+                self.add_pc(1);
                 self.stopped = true;
             }),
             0x0F => rrca(self),
@@ -91,7 +90,7 @@ impl Instructor for Cpu {
             0xF8 => ld_hl_sp(self),
             0xF9 => Ok({
                 self.sp = self.reg.get_pair(u3::new(6));
-                self.t += 4
+                self.t.0 += 4
             }),
             0xD9 => reti(self),
             0xC2..=0xDA if (byte & 0xE7) == 0xC2 => c_abs_jump(self, &byte),
@@ -195,7 +194,7 @@ fn c_rel_jump(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
         } else {
             cpu.pc.wrapping_sub(jmp.abs() as u16)
         };
-        cpu.t += 4;
+        cpu.t.0 += 4;
     }
     match byte {
         0x18 => jump(cpu, jmp),
@@ -273,7 +272,7 @@ fn add_16(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     cpu.reg.flags.h = (hl & 0x0FFF) + (src & 0x0FFF) > 0x0FFF;
     cpu.reg.flags.c = (hl as u32) + (src as u32) > 0xFFFF;
     cpu.reg.update_flag_reg();
-    cpu.t += 4;
+    cpu.t.0 += 4;
     Ok(cpu.reg.set_pair(u3::new(6), hl.wrapping_add(src)))
 }
 
@@ -313,7 +312,7 @@ fn indirect_load(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
 
 fn inc_dec_16(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     let (op, pair): (bool, u8) = (((byte & 0b00001000) >> 3) == 0, (byte & 0b00110000) >> 4);
-    cpu.t += 4;
+    cpu.t.0 += 4;
     match pair {
         0b00..=0b10 => Ok(cpu.reg.set_pair(
             u3::new(2 + 2 * pair),
@@ -459,7 +458,7 @@ fn stack_op(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
                 ErrorKind::Unsupported,
                 "memory region not suported yet",
             ))?;
-        cpu.t += 4;
+        cpu.t.0 += 4;
         Ok(())
     }
     fn pop(cpu: &mut Cpu, reg: u3) -> Result<(), Error> {
@@ -529,7 +528,7 @@ fn uncond_ret(cpu: &mut Cpu) -> Result<(), Error> {
         << 8;
     cpu.sp = cpu.sp.wrapping_add(1);
     cpu.pc = byte;
-    cpu.t += 4;
+    cpu.t.0 += 4;
     Ok(())
 }
 
@@ -551,12 +550,12 @@ fn uncond_call(cpu: &mut Cpu) -> Result<(), Error> {
 
     cpu.pc = (high as u16) << 8 | low as u16;
 
-    cpu.t += 4;
+    cpu.t.0 += 4;
     Ok(())
 }
 
 fn cond_ret(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
-    cpu.t += 4;
+    cpu.t.0 += 4;
     let sel = (byte & 0x18) >> 3;
     match sel {
         0b00 => {
@@ -627,14 +626,14 @@ fn cond_call(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
         ))?;
 
     cpu.pc = (high as u16) << 8 | low as u16;
-    cpu.t += 4;
+    cpu.t.0 += 4;
     Ok(())
 }
 
 fn abs_jump(cpu: &mut Cpu) -> Result<(), Error> {
     let (low, high): (u8, u8) = (cpu.fetch()?, cpu.fetch()?);
     cpu.pc = (high as u16) << 8 | low as u16;
-    cpu.t += 4;
+    cpu.t.0 += 4;
     Ok(())
 }
 
@@ -666,7 +665,7 @@ fn c_abs_jump(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
         _ => unreachable!(),
     }
     cpu.pc = (high as u16) << 8 | low as u16;
-    cpu.t += 4;
+    cpu.t.0 += 4;
     Ok(())
 }
 
@@ -752,7 +751,7 @@ fn immediate_alu(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
 }
 
 fn restart(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
-    cpu.t += 4;
+    cpu.t.0 += 4;
     cpu.sp = cpu.sp.wrapping_sub(1);
     cpu.write_mem(cpu.sp, (cpu.pc >> 8) as u8)
         .ok_or(Error::new(
@@ -793,7 +792,7 @@ fn add_sp(cpu: &mut Cpu) -> Result<(), Error> {
     cpu.reg.flags.h = ((sp & 0x0F) + (val as u8 & 0x0F) as u16) > 0x0F;
     cpu.reg.flags.c = ((sp & 0xFF) + (val as u8 & 0xFF) as u16) > 0xFF;
     cpu.reg.update_flag_reg();
-    cpu.t += 8;
+    cpu.t.0 += 8;
     Ok(())
 }
 
@@ -806,7 +805,7 @@ fn ld_hl_sp(cpu: &mut Cpu) -> Result<(), Error> {
     cpu.reg.flags.h = ((sp & 0x0F) + (val as u8 & 0x0F) as u16) > 0x0F;
     cpu.reg.flags.c = ((sp & 0xFF) + (val as u8 & 0xFF) as u16) > 0xFF;
     cpu.reg.update_flag_reg();
-    cpu.t += 4;
+    cpu.t.0 += 4;
     Ok(())
 }
 

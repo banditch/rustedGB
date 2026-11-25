@@ -55,6 +55,10 @@ impl Bus {
             (0xFE00, 0xFE9F) => None,                     // OAM,
             (0xFEA0, 0xFEFF) => None,                     // UNUSABLE,
             (0xFF00, 0xFF7F) => match addr {
+                0xFF04 => Some((self.timer.div >> 8) as u8),
+                0xFF05 => Some(self.timer.tima.0),
+                0xFF06 => Some(self.timer.tma),
+                0xFF07 => Some(self.timer.tac | 0xF8),
                 0xFF0F => Some(self.ifreg),
                 _ => None,
             }, // IO REG,
@@ -74,6 +78,7 @@ impl Bus {
             (0xFE00, 0xFE9F) => None, // OAM,
             (0xFEA0, 0xFEFF) => None, // UNUSABLE,
             (0xFF00, 0xFF7F) => match addr {
+                0xFF04..=0xFF07 => Some(self.timer.write(addr, byte)),
                 0xFF0F => Some(self.ifreg = byte),
                 _ => None,
             }, // IO REG,
