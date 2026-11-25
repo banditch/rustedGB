@@ -442,3 +442,59 @@ fn test_cpu_tima_write_accepted_after_reload_cycle() {
     assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0x04));
     assert!(!cpu.bus.timer.tima.2);
 }
+
+#[test]
+fn test_timer_interrupt_is_serviced_by_cpu() {
+    let mut cpu = Cpu::default();
+
+    cpu.pc = 0xFF80;
+    cpu.sp = 0xFFFE;
+    cpu.ime.0 = true;
+
+    // Fill HRAM with five NOP instructions.
+    for addr in 0xFF80..0xFF85 {
+        cpu.bus.write_byte(addr, 0x00).unwrap();
+    }
+
+    // Enable the Timer interrupt.
+    cpu.bus.write_byte(0xFFFF, 0x04).unwrap();
+    cpu.bus.write_byte(0xFF0F, 0x00).unwrap();
+
+    // Configure TIMA to overflow after 16 T-cycles.
+    cpu.bus.write_byte(0xFF05, 0xFF).unwrap();
+    cpu.bus.write_byte(0xFF06, 0x42).unwrap();
+    cpu.bus.write_byte(0xFF07, 0x05).unwrap();
+
+    // Execute four NOPs: 16 T-cycles.
+    for _ in 0..4 {
+        assert_eq!(cpu.step().unwrap(), 4);
+    }
+
+    // Overflow occurred, but reload is still pending.
+    assert_eq!(cpu.bus.read_byte(0xFF05), Some(0x00));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0x00));
+
+    // Fifth NOP completes the four-cycle reload delay.
+    assert_eq!(cpu.step().unwrap(), 4);
+
+    assert_eq!(cpu.bus.read_byte(0xFF05), Some(0x42));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0x04));
+    assert_eq!(cpu.pc, 0xFF85);
+
+    // The next CPU step services the Timer interrupt.
+    assert_eq!(cpu.step().unwrap(), 20);
+
+    // Timer interrupt vector.
+    assert_eq!(cpu.pc, 0x0050);
+
+    // The return address was pushed onto the stack.
+    assert_eq!(cpu.sp, 0xFFFC);
+    assert_eq!(cpu.bus.read_byte(0xFFFC), Some(0x85));
+    assert_eq!(cpu.bus.read_byte(0xFFFD), Some(0xFF));
+
+    // The interrupt request was acknowledged.
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0x00));
+
+    // IME is disabled while servicing the interrupt.
+    assert!(!cpu.ime.0);
+}
