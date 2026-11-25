@@ -302,3 +302,143 @@ fn test_tma_write_during_pending_reload() {
     assert_eq!(cpu.bus.timer.tima.1, None);
     assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0x04));
 }
+
+#[test]
+fn test_tima_write_ignored_during_reload() {
+    let mut cpu = Cpu::default();
+
+    cpu.bus.write_byte(0xFF05, 0xFF).unwrap();
+    cpu.bus.write_byte(0xFF06, 0x42).unwrap();
+    cpu.bus.write_byte(0xFF07, 0x05).unwrap();
+
+    // Trigger TIMA overflow.
+    cpu.tick(16);
+
+    assert_eq!(cpu.bus.read_byte(0xFF05), Some(0x00));
+    assert_eq!(cpu.bus.timer.tima.1, Some(4));
+    assert!(!cpu.bus.timer.tima.2);
+
+    // Complete the four-cycle reload delay.
+    cpu.tick(4);
+
+    assert_eq!(cpu.bus.read_byte(0xFF05), Some(0x42));
+    assert_eq!(cpu.bus.timer.tima.1, None);
+    assert!(cpu.bus.timer.tima.2);
+
+    // A TIMA write during the reload cycle must be ignored.
+    cpu.bus.write_byte(0xFF05, 0x99).unwrap();
+
+    assert_eq!(cpu.bus.read_byte(0xFF05), Some(0x42));
+    assert!(cpu.bus.timer.tima.2);
+
+    // The next T-cycle ends the reload state.
+    cpu.tick(1);
+
+    assert!(!cpu.bus.timer.tima.2);
+
+    // TIMA writes must work normally again.
+    cpu.bus.write_byte(0xFF05, 0x99).unwrap();
+
+    assert_eq!(cpu.bus.read_byte(0xFF05), Some(0x99));
+}
+
+#[test]
+fn test_tma_write_updates_tima_during_reload() {
+    let mut cpu = Cpu::default();
+
+    cpu.bus.write_byte(0xFF05, 0xFF).unwrap();
+    cpu.bus.write_byte(0xFF06, 0x42).unwrap();
+    cpu.bus.write_byte(0xFF07, 0x05).unwrap();
+
+    // Trigger overflow and complete the reload delay.
+    cpu.tick(16);
+    cpu.tick(4);
+
+    assert_eq!(cpu.bus.read_byte(0xFF05), Some(0x42));
+    assert!(cpu.bus.timer.tima.2);
+
+    // Writing TMA during reload must update both registers.
+    cpu.bus.write_byte(0xFF06, 0x99).unwrap();
+
+    assert_eq!(cpu.bus.read_byte(0xFF06), Some(0x99));
+    assert_eq!(cpu.bus.read_byte(0xFF05), Some(0x99));
+
+    // The write must not change the reload state.
+    assert_eq!(cpu.bus.timer.tima.1, None);
+    assert!(cpu.bus.timer.tima.2);
+
+    // Outside the reload state, writing TMA must not modify TIMA.
+    cpu.tick(1);
+
+    assert!(!cpu.bus.timer.tima.2);
+
+    cpu.bus.write_byte(0xFF06, 0x55).unwrap();
+
+    assert_eq!(cpu.bus.read_byte(0xFF06), Some(0x55));
+    assert_eq!(cpu.bus.read_byte(0xFF05), Some(0x99));
+}
+
+#[test]
+fn test_cpu_tima_write_ignored_on_reload_cycle() {
+    let mut cpu = Cpu::default();
+    cpu.pc = 0xFF80;
+
+    // LD A, 0x99
+    cpu.bus.write_byte(0xFF80, 0x3E).unwrap();
+    cpu.bus.write_byte(0xFF81, 0x99).unwrap();
+
+    // LDH (0x05), A
+    cpu.bus.write_byte(0xFF82, 0xE0).unwrap();
+    cpu.bus.write_byte(0xFF83, 0x05).unwrap();
+
+    cpu.bus.write_byte(0xFF05, 0xFF).unwrap();
+    cpu.bus.write_byte(0xFF06, 0x42).unwrap();
+    cpu.bus.write_byte(0xFF07, 0x05).unwrap();
+
+    assert_eq!(cpu.step().unwrap(), 8);
+    assert_eq!(cpu.bus.read_byte(0xFF05), Some(0xFF));
+
+    // Overflow occurs at T=16, reload at T=20.
+    // The CPU writes TIMA at T=20.
+    assert_eq!(cpu.step().unwrap(), 12);
+
+    assert_eq!(cpu.bus.read_byte(0xFF05), Some(0x42));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0x04));
+}
+
+#[test]
+fn test_cpu_tima_write_accepted_after_reload_cycle() {
+    let mut cpu = Cpu::default();
+    cpu.pc = 0xFF80;
+
+    // LD A, 0x99
+    cpu.bus.write_byte(0xFF80, 0x3E).unwrap();
+    cpu.bus.write_byte(0xFF81, 0x99).unwrap();
+
+    // NOP
+    cpu.bus.write_byte(0xFF82, 0x00).unwrap();
+
+    // LDH (0x05), A
+    cpu.bus.write_byte(0xFF83, 0xE0).unwrap();
+    cpu.bus.write_byte(0xFF84, 0x05).unwrap();
+
+    cpu.bus.write_byte(0xFF05, 0xFF).unwrap();
+    cpu.bus.write_byte(0xFF06, 0x42).unwrap();
+    cpu.bus.write_byte(0xFF07, 0x05).unwrap();
+
+    // T=8
+    assert_eq!(cpu.step().unwrap(), 8);
+
+    // T=12
+    assert_eq!(cpu.step().unwrap(), 4);
+
+    // Overflow at T=16.
+    // Reload at T=20.
+    // TIMA write at T=24, after the reload cycle.
+    assert_eq!(cpu.step().unwrap(), 12);
+
+    assert_eq!(cpu.bus.read_byte(0xFF05), Some(0x99));
+    assert_eq!(cpu.bus.read_byte(0xFF06), Some(0x42));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0x04));
+    assert!(!cpu.bus.timer.tima.2);
+}

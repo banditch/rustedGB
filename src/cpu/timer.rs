@@ -10,12 +10,14 @@ pub(super) trait Timer {
 impl Timer for Cpu {
     fn tick(&mut self, cycles: u8) {
         for _ in 0..cycles {
+            self.bus.timer.tima.2 = false;
             if let Some(delay) = self.bus.timer.tima.1 {
                 if delay > 0x1 {
                     self.bus.timer.tima.1 = Some(delay - 1);
                 } else {
                     self.bus.timer.tima.0 = self.bus.timer.tma;
                     self.bus.timer.tima.1 = None;
+                    self.bus.timer.tima.2 = true;
                     self.add(2);
                 }
             }

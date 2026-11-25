@@ -1,4 +1,6 @@
-use crate::cartridge::Cartridge;
+use crate::{bus::timer::TimerData, cartridge::Cartridge};
+
+mod timer;
 
 const REGIONS: [(u16, u16); 10] = [
     (0x0000, 0x7FFF), // C ROM
@@ -12,14 +14,6 @@ const REGIONS: [(u16, u16); 10] = [
     (0xFF80, 0xFFFE), // HRAM
     (0xFFFF, 0xFFFF), // INTERRUPT E
 ];
-
-#[derive(Debug, Default)]
-pub struct TimerData {
-    pub div: u16,
-    pub tima: (u8, Option<u8>),
-    pub tma: u8,
-    pub tac: u8,
-}
 
 #[derive(Debug)]
 pub struct Bus {
@@ -89,61 +83,6 @@ impl Bus {
     }
 }
 
-impl TimerData {
-    pub fn inc_tima(&mut self) {
-        if self.tima.1.is_some() {
-            return;
-        }
-        if self.tima.0 == 0xFF {
-            self.tima.1 = Some(0x4);
-            self.tima.0 = 0x00;
-        } else {
-            self.tima.0 += 1
-        }
-    }
-
-    pub fn signal(&self) -> bool {
-        if (self.tac >> 2) & 0x1 == 0 {
-            false
-        } else {
-            let obs = self.tac & 0x3;
-            match obs {
-                0b00 => (self.div >> 9) & 0x1 != 0,
-                0b01 => (self.div >> 3) & 0x1 != 0,
-                0b10 => (self.div >> 5) & 0x1 != 0,
-                0b11 => (self.div >> 7) & 0x1 != 0,
-                _ => unreachable!(),
-            }
-        }
-    }
-
-    pub fn write(&mut self, addr: u16, val: u8) {
-        fn div(timer: &mut TimerData) {
-            let sig = timer.signal();
-            timer.div = 0x0;
-            if (sig, timer.signal()) == (true, false) {
-                timer.inc_tima();
-            }
-        }
-
-        fn tac(timer: &mut TimerData, val: u8) {
-            let sig = timer.signal();
-            timer.tac = val & 0x07;
-            if (sig, timer.signal()) == (true, false) {
-                timer.inc_tima();
-            }
-        }
-
-        match addr {
-            0xFF04 => div(self),
-            0xFF05 => self.tima = (val, None),
-            0xFF06 => self.tma = val,
-            0xFF07 => tac(self, val),
-            _ => unreachable!(),
-        }
-    }
-}
-
 fn get_region(addr: u16) -> (u16, u16) {
     for reg in REGIONS {
         if (addr >= reg.0) && (addr <= reg.1) {
@@ -154,5 +93,5 @@ fn get_region(addr: u16) -> (u16, u16) {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/cpu/bus.rs"]
+#[path = "../../tests/unit/cpu/bus.rs"]
 mod bus;
