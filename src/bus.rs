@@ -84,6 +84,61 @@ impl Bus {
     }
 }
 
+impl TimerData {
+    pub fn inc_tima(&mut self) {
+        if self.tima.1.is_some() {
+            return;
+        }
+        if self.tima.0 == 0xFF {
+            self.tima.1 = Some(0x4);
+            self.tima.0 = 0x00;
+        } else {
+            self.tima.0 += 1
+        }
+    }
+
+    pub fn signal(&self) -> bool {
+        if (self.tac >> 2) & 0x1 == 0 {
+            false
+        } else {
+            let obs = self.tac & 0x3;
+            match obs {
+                0b00 => (self.div >> 9) & 0x1 != 0,
+                0b01 => (self.div >> 3) & 0x1 != 0,
+                0b10 => (self.div >> 5) & 0x1 != 0,
+                0b11 => (self.div >> 7) & 0x1 != 0,
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    pub fn write(&mut self, addr: u16, val: u8) {
+        fn div(timer: &mut TimerData) {
+            let sig = timer.signal();
+            timer.div = 0x0;
+            if (sig, timer.signal()) == (true, false) {
+                timer.inc_tima();
+            }
+        }
+
+        fn tac(timer: &mut TimerData, val: u8) {
+            let sig = timer.signal();
+            timer.tac = val & 0x07;
+            if (sig, timer.signal()) == (true, false) {
+                timer.inc_tima();
+            }
+        }
+
+        match addr {
+            0xFF04 => div(self),
+            0xFF05 => self.tima = (val, None),
+            0xFF06 => self.tma = val,
+            0xFF07 => tac(self, val),
+            _ => unreachable!(),
+        }
+    }
+}
+
 fn get_region(addr: u16) -> (u16, u16) {
     for reg in REGIONS {
         if (addr >= reg.0) && (addr <= reg.1) {
@@ -94,252 +149,5 @@ fn get_region(addr: u16) -> (u16, u16) {
 }
 
 #[cfg(test)]
-mod tests {
-
-    use super::*;
-
-    #[test]
-    fn test_get_region() {
-        assert_eq!(get_region(0x7FFF), (0x0000, 0x7FFF));
-        assert_eq!(get_region(0x8000), (0x8000, 0x9FFF));
-        assert_eq!(get_region(0x9FFF), (0x8000, 0x9FFF));
-        assert_eq!(get_region(0xA000), (0xA000, 0xBFFF));
-        assert_eq!(get_region(0xFFFF), (0xFFFF, 0xFFFF));
-    }
-
-    #[test]
-    fn test_write_read() {
-        let mut bus = Bus::default();
-
-        assert_eq!(bus.write_byte(0xC123, 0x42), Some(()));
-        assert_eq!(bus.read_byte(0xC123), Some(0x42));
-
-        assert_eq!(bus.read_byte(0xE123), Some(0x42));
-
-        assert_eq!(bus.write_byte(0xE456, 0xAB), Some(()));
-        assert_eq!(bus.read_byte(0xC456), Some(0xAB));
-
-        assert_eq!(bus.write_byte(0xFF80, 0x77), Some(()));
-        assert_eq!(bus.read_byte(0xFF80), Some(0x77));
-
-        assert_eq!(bus.write_byte(0xFFFE, 0xFF), Some(()));
-        assert_eq!(bus.read_byte(0xFFFE), Some(0xFF));
-
-        assert_eq!(bus.read_byte(0x8000), None);
-        assert_eq!(bus.write_byte(0xFFFF, 0x42), Some(()));
-    }
-
-    #[test]
-    fn test_wram_boundaries() {
-        let mut bus = Bus::default();
-
-        for (addr, value) in [
-            (0xC000, 0x11),
-            (0xCFFF, 0x22),
-            (0xD000, 0x33),
-            (0xDFFF, 0x44),
-        ] {
-            assert_eq!(bus.write_byte(addr, value), Some(()));
-            assert_eq!(bus.read_byte(addr), Some(value));
-        }
-    }
-
-    #[test]
-    fn test_echo_mirroring() {
-        let mut bus = Bus::default();
-
-        for (wram, echo, value) in [
-            (0xC000, 0xE000, 0x12),
-            (0xCFFF, 0xEFFF, 0x34),
-            (0xD000, 0xF000, 0x56),
-            (0xDDFF, 0xFDFF, 0x78),
-        ] {
-            // Write to WRAM, read through Echo.
-            assert_eq!(bus.write_byte(wram, value), Some(()));
-            assert_eq!(bus.read_byte(echo), Some(value));
-
-            // Write through Echo, read from WRAM.
-            let new_value = value ^ 0xFF;
-            assert_eq!(bus.write_byte(echo, new_value), Some(()));
-            assert_eq!(bus.read_byte(wram), Some(new_value));
-        }
-    }
-
-    #[test]
-    fn test_wram_non_mirrored_region() {
-        let mut bus = Bus::default();
-
-        // Echo RAM only mirrors C000-DDFF.
-        bus.write_byte(0xC000, 0x11);
-        bus.write_byte(0xDDFF, 0x22);
-        bus.write_byte(0xDE00, 0x33);
-        bus.write_byte(0xDFFF, 0x44);
-
-        assert_eq!(bus.read_byte(0xE000), Some(0x11));
-        assert_eq!(bus.read_byte(0xFDFF), Some(0x22));
-
-        // The final 512 bytes of WRAM remain independently usable.
-        assert_eq!(bus.read_byte(0xDE00), Some(0x33));
-        assert_eq!(bus.read_byte(0xDFFF), Some(0x44));
-    }
-
-    #[test]
-    fn test_hram_boundaries_and_isolation() {
-        let mut bus = Bus::default();
-
-        bus.write_byte(0xFF80, 0xAA);
-        bus.write_byte(0xFFFE, 0xBB);
-        bus.write_byte(0xC000, 0xCC);
-
-        assert_eq!(bus.read_byte(0xFF80), Some(0xAA));
-        assert_eq!(bus.read_byte(0xFFFE), Some(0xBB));
-        assert_eq!(bus.read_byte(0xC000), Some(0xCC));
-        assert_eq!(bus.read_byte(0xFF81), Some(0x00));
-    }
-
-    #[test]
-    fn test_unsupported_regions() {
-        let mut bus = Bus::default();
-
-        for addr in [0x8000, 0xA000, 0xFE00, 0xFEA0, 0xFF7F] {
-            assert_eq!(
-                bus.read_byte(addr),
-                None,
-                "Address {addr:#06X} should be unsupported"
-            );
-
-            assert_eq!(
-                bus.write_byte(addr, 0x42),
-                None,
-                "Address {addr:#06X} should reject writes"
-            );
-        }
-    }
-
-    #[test]
-    fn test_interrupt_registers_read_write() {
-        let mut bus = Bus::default();
-
-        assert_eq!(bus.read_byte(0xFFFF), Some(0));
-        assert_eq!(bus.read_byte(0xFF0F), Some(0));
-
-        assert_eq!(bus.write_byte(0xFFFF, 0x1F), Some(()));
-        assert_eq!(bus.write_byte(0xFF0F, 0x15), Some(()));
-
-        assert_eq!(bus.read_byte(0xFFFF), Some(0x1F));
-        assert_eq!(bus.read_byte(0xFF0F), Some(0x15));
-
-        // The registers must remain independent.
-        assert_eq!(bus.write_byte(0xFFFF, 0x03), Some(()));
-        assert_eq!(bus.read_byte(0xFF0F), Some(0x15));
-    }
-
-    #[test]
-    fn test_all_region_boundaries() {
-        for (start, end) in REGIONS {
-            assert_eq!(get_region(start), (start, end));
-            assert_eq!(get_region(end), (start, end));
-        }
-    }
-
-    // Helper: create a Bus with a synthetic ROM-only cartridge.
-    fn bus_with_rom(rom: Vec<u8>) -> Bus {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.gb");
-
-        std::fs::write(&path, rom).unwrap();
-
-        let car = Cartridge::load(path.to_str().unwrap()).unwrap();
-
-        Bus {
-            car,
-            wram: [0; 8192],
-            hram: [0; 127],
-            iereg: 0x0,
-            ifreg: 0x0,
-            timer: TimerData::default(),
-        }
-    }
-
-    // Helper: create valid 32 KiB ROM data.
-    fn valid_rom() -> Vec<u8> {
-        let mut rom = vec![0; 32768];
-
-        rom[0x0147] = 0x00; // ROM ONLY
-        rom[0x0148] = 0x00; // 32 KiB ROM
-        rom[0x0149] = 0x00; // No RAM
-
-        rom
-    }
-
-    #[test]
-    fn test_bus_cartridge_read() {
-        let mut rom = valid_rom();
-
-        rom[0x0000] = 0x11;
-        rom[0x3FFF] = 0x22;
-        rom[0x4000] = 0x42;
-        rom[0x7FFF] = 0x99;
-
-        let mut bus = bus_with_rom(rom);
-
-        assert_eq!(bus.read_byte(0x0000), Some(0x11));
-        assert_eq!(bus.read_byte(0x3FFF), Some(0x22));
-        assert_eq!(bus.read_byte(0x4000), Some(0x42));
-        assert_eq!(bus.read_byte(0x7FFF), Some(0x99));
-    }
-
-    #[test]
-    fn test_bus_rom_write_protection() {
-        let mut rom = valid_rom();
-        rom[0x4000] = 0x42;
-
-        let mut bus = bus_with_rom(rom);
-
-        bus.write_byte(0x4000, 0xFF);
-
-        // ROM must remain unchanged.
-        assert_eq!(bus.read_byte(0x4000), Some(0x42));
-    }
-
-    #[test]
-    fn test_bus_cartridge_wram_independence() {
-        let mut rom = valid_rom();
-        rom[0x4000] = 0x42;
-
-        let mut bus = bus_with_rom(rom);
-
-        bus.write_byte(0xC000, 0xAB);
-        bus.write_byte(0xFF80, 0xCD);
-
-        // Cartridge data is unchanged.
-        assert_eq!(bus.read_byte(0x4000), Some(0x42));
-
-        // WRAM still works.
-        assert_eq!(bus.read_byte(0xC000), Some(0xAB));
-
-        // Echo RAM still mirrors WRAM.
-        assert_eq!(bus.read_byte(0xE000), Some(0xAB));
-
-        // HRAM still works.
-        assert_eq!(bus.read_byte(0xFF80), Some(0xCD));
-    }
-
-    #[test]
-    fn test_bus_rom_boundaries() {
-        let mut rom = valid_rom();
-
-        rom[0x7FFF] = 0xAA;
-
-        let mut bus = bus_with_rom(rom);
-
-        // Last cartridge ROM address.
-        assert_eq!(bus.read_byte(0x7FFF), Some(0xAA));
-
-        // First VRAM address, not cartridge ROM.
-        assert_eq!(bus.read_byte(0x8000), None);
-
-        // Cartridge RAM is not implemented yet.
-        assert_eq!(bus.read_byte(0xA000), None);
-    }
-}
+#[path = "../tests/unit/cpu/bus.rs"]
+mod bus;
