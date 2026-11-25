@@ -3,6 +3,7 @@ use std::io::{Error, ErrorKind};
 mod cb;
 mod instructor;
 mod interrupt;
+mod timer;
 
 #[derive(Debug, Clone, Copy)]
 enum IntAct {
@@ -85,6 +86,19 @@ impl Cpu {
         }
         self.t += 0x4;
         Some(())
+    }
+
+    pub(super) fn add(&mut self, bit: u8) -> Result<(), Error> {
+        self.bus
+            .write_byte(
+                0xFF0F,
+                self.bus
+                    .read_byte(0xFF0F)
+                    .ok_or(Error::new(ErrorKind::Unsupported, "invalid addr"))?
+                    | 0x1 << bit,
+            )
+            .ok_or(Error::new(ErrorKind::Unsupported, "invalid addr"))?;
+        Ok(())
     }
 }
 

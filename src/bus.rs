@@ -13,6 +13,14 @@ const REGIONS: [(u16, u16); 10] = [
     (0xFFFF, 0xFFFF), // INTERRUPT E
 ];
 
+#[derive(Debug, Default)]
+pub struct TimerData {
+    pub div: u16,
+    pub tima: (u8, Option<u8>),
+    pub tma: u8,
+    pub tac: u8,
+}
+
 #[derive(Debug)]
 pub struct Bus {
     car: Cartridge,
@@ -20,6 +28,7 @@ pub struct Bus {
     hram: [u8; 127],
     iereg: u8,
     ifreg: u8,
+    pub timer: TimerData,
 }
 
 impl Default for Bus {
@@ -30,6 +39,7 @@ impl Default for Bus {
             hram: [0x0; 127],
             iereg: 0x0,
             ifreg: 0x0,
+            timer: TimerData::default(),
         }
     }
 }
@@ -247,6 +257,7 @@ mod tests {
             hram: [0; 127],
             iereg: 0x0,
             ifreg: 0x0,
+            timer: TimerData::default(),
         }
     }
 
