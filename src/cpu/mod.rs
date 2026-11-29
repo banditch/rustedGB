@@ -1,4 +1,4 @@
-use crate::{bus::Bus, cpu::interrupt::Interrupt, cpu::timer::Timer, reg::Register};
+use crate::{bus::Bus, bus::dma::DMA, cpu::interrupt::Interrupt, cpu::timer::Timer, reg::Register};
 use std::io::{Error, ErrorKind};
 mod cb;
 mod instructor;
@@ -31,6 +31,12 @@ impl Default for IntAct {
 }
 
 impl Cpu {
+    fn tick_components(&mut self, cycles: u8) {
+        self.tick(cycles);
+        self.bus.ifreg |= self.bus.ppu.tick(cycles as u16);
+        self.bus.tick_dma(cycles as u16);
+    }
+
     fn fetch(&mut self) -> Result<u8, Error> {
         let byte = self
             .read_mem(self.pc)
@@ -68,36 +74,49 @@ impl Cpu {
             }
         }
         let t = self.t.0;
-        self.tick(t - self.t.1);
+        self.tick_components(t - self.t.1);
         Ok(t)
     }
 
     fn read_mem(&mut self, addr: u16) -> Option<u8> {
         self.t.0 += 0x4;
-        self.tick(self.t.0 - self.t.1);
+        self.tick_components(self.t.0 - self.t.1);
         self.t.1 = self.t.0;
-        let byte = self.bus.read_byte(addr);
-        if byte.is_none() {
-            return None;
+        if self.bus.dma.is_active() && !(0xFF80..=0xFFFE).contains(&addr)
+            || self.is_ppu_access_blocked(addr)
+        {
+            Some(0xFF)
+        } else {
+            self.bus.read_byte(addr)
         }
-        byte
     }
 
     fn write_mem(&mut self, addr: u16, byte: u8) -> Option<()> {
         self.t.0 += 0x4;
-        self.tick(self.t.0 - self.t.1);
+        self.tick_components(self.t.0 - self.t.1);
         self.t.1 = self.t.0;
-        let res = self.bus.write_byte(addr, byte);
-        if res.is_none() {
-            return None;
+
+        if self.bus.dma.is_active() && (!(0xFF80..=0xFFFE).contains(&addr) && addr != 0xFF46)
+            || self.is_ppu_access_blocked(addr)
+        {
+            Some(())
+        } else {
+            self.bus.write_byte(addr, byte)
         }
-        Some(())
     }
 
     pub(super) fn add(&mut self, bit: u8) {
         self.bus
             .write_byte(0xFF0F, self.bus.read_byte(0xFF0F).unwrap() | 0x1 << bit)
             .unwrap();
+    }
+
+    fn is_ppu_access_blocked(&self, addr: u16) -> bool {
+        match addr {
+            0x8000..=0x9FFF => !self.bus.ppu.is_vram_accessible(),
+            0xFE00..=0xFE9F => !self.bus.ppu.is_oam_accessible(),
+            _ => false,
+        }
     }
 }
 
@@ -128,3 +147,7 @@ mod cpu;
 #[cfg(test)]
 #[path = "../../tests/unit/cpu/cpu_timing.rs"]
 mod timing_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/cpu/cpu_ppu.rs"]
+mod ppu_tests;

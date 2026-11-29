@@ -160,14 +160,10 @@ fn test_fetch_consecutive_bytes() {
 #[test]
 fn test_fetch_unsupported_address() {
     let mut cpu = Cpu::default();
-
-    // VRAM is not implemented yet.
-    cpu.set_pc(0x8000);
+    cpu.pc = 0xFEA0;
 
     assert_eq!(cpu.fetch().unwrap_err().kind(), ErrorKind::InvalidData);
-
-    // PC must not change when fetching fails.
-    assert_eq!(cpu.pc, 0x8000);
+    assert_eq!(cpu.pc, 0xFEA0);
 }
 
 #[test]
@@ -452,14 +448,14 @@ fn test_step_di_cancels_delayed_ei_with_pending_interrupt() {
 fn test_step_propagates_interrupt_stack_error() {
     let mut cpu = Cpu::default();
     cpu.pc = 0xC123;
-    cpu.sp = 0xFE01; // First push write targets unsupported OAM at 0xFE00.
+    cpu.sp = 0xFEA1; // First push write targets unsupported OAM at 0xFE00.
     cpu.ime.0 = true;
     assert_eq!(cpu.bus.write_byte(0xFFFF, 0b0000_0001), Some(()));
     assert_eq!(cpu.bus.write_byte(0xFF0F, 0b0000_0001), Some(()));
 
     assert_eq!(cpu.step().unwrap_err().kind(), ErrorKind::Unsupported);
     assert_eq!(cpu.pc, 0xC123);
-    assert_eq!(cpu.sp, 0xFE00);
+    assert_eq!(cpu.sp, 0xFEA0);
     assert!(!cpu.ime.0);
 }
 
@@ -477,4 +473,136 @@ fn test_step_halt_instruction_stops_following_fetch() {
     assert!(cpu.step().is_ok());
     assert_eq!(cpu.pc, 0xC001);
     assert!(cpu.halted);
+}
+
+fn halted_cpu() -> Cpu {
+    let mut cpu = Cpu::default();
+
+    cpu.halted = true;
+    cpu.bus.iereg = 0;
+    cpu.bus.ifreg = 0;
+
+    cpu
+}
+
+#[test]
+fn test_cpu_step_advances_ppu_by_four_t_cycles() {
+    let mut cpu = halted_cpu();
+    cpu.bus.ppu.lcdc = 0x80;
+
+    assert_eq!(cpu.bus.ppu.t, 0);
+
+    assert_eq!(cpu.step().unwrap(), 4);
+    assert_eq!(cpu.bus.ppu.t, 4);
+    assert_eq!(cpu.bus.ppu.ly, 0);
+    assert_eq!(cpu.bus.ppu.stat & 0x03, 2);
+
+    assert_eq!(cpu.step().unwrap(), 4);
+    assert_eq!(cpu.bus.ppu.t, 8);
+}
+
+#[test]
+fn test_cpu_steps_advance_ppu_through_all_visible_modes() {
+    let mut cpu = halted_cpu();
+    cpu.bus.ppu.lcdc = 0x80;
+
+    // 20 steps * 4 cycles = 80 dots.
+    for _ in 0..20 {
+        cpu.step().unwrap();
+    }
+
+    assert_eq!(cpu.bus.ppu.t, 80);
+    assert_eq!(cpu.bus.ppu.ly, 0);
+    assert_eq!(cpu.bus.ppu.stat & 0x03, 3);
+
+    // 43 steps * 4 cycles = 172 additional dots.
+    for _ in 0..43 {
+        cpu.step().unwrap();
+    }
+
+    assert_eq!(cpu.bus.ppu.t, 252);
+    assert_eq!(cpu.bus.ppu.stat & 0x03, 0);
+
+    // 51 steps * 4 cycles = 204 additional dots.
+    for _ in 0..51 {
+        cpu.step().unwrap();
+    }
+
+    assert_eq!(cpu.bus.ppu.t, 0);
+    assert_eq!(cpu.bus.ppu.ly, 1);
+    assert_eq!(cpu.bus.ppu.stat & 0x03, 2);
+
+    // LY no longer matches the default LYC value of zero.
+    assert_eq!(cpu.bus.ppu.stat & 0x04, 0);
+}
+
+#[test]
+fn test_cpu_steps_advance_ppu_into_vblank() {
+    let mut cpu = halted_cpu();
+    cpu.bus.ppu.lcdc = 0x80;
+
+    // 144 scanlines * 456 cycles / 4 cycles per step.
+    for _ in 0..16_416 {
+        cpu.step().unwrap();
+    }
+
+    assert_eq!(cpu.bus.ppu.ly, 144);
+    assert_eq!(cpu.bus.ppu.t, 0);
+    assert_eq!(cpu.bus.ppu.stat & 0x03, 1);
+
+    // The following scanline must remain in VBlank.
+    for _ in 0..114 {
+        cpu.step().unwrap();
+    }
+
+    assert_eq!(cpu.bus.ppu.ly, 145);
+    assert_eq!(cpu.bus.ppu.t, 0);
+    assert_eq!(cpu.bus.ppu.stat & 0x03, 1);
+}
+
+#[test]
+fn test_cpu_steps_complete_ppu_frame() {
+    let mut cpu = halted_cpu();
+    cpu.bus.ppu.lcdc = 0x80;
+
+    // 154 scanlines * 456 cycles / 4 cycles per step.
+    for _ in 0..17_556 {
+        cpu.step().unwrap();
+    }
+
+    assert_eq!(cpu.bus.ppu.ly, 0);
+    assert_eq!(cpu.bus.ppu.t, 0);
+    assert_eq!(cpu.bus.ppu.stat & 0x03, 2);
+    assert_eq!(cpu.bus.ppu.stat & 0x04, 0x04);
+}
+
+#[test]
+fn test_cpu_step_respects_lcd_disable_and_updates_timer() {
+    let mut cpu = halted_cpu();
+
+    let initial_div = cpu.bus.timer.div;
+
+    // LCD is disabled by default.
+    assert_eq!(cpu.bus.ppu.lcdc & 0x80, 0);
+
+    cpu.step().unwrap();
+
+    assert_eq!(cpu.bus.ppu.t, 0);
+    assert_eq!(cpu.bus.timer.div.wrapping_sub(initial_div), 4);
+
+    // Enable the LCD and advance both components.
+    cpu.bus.ppu.lcdc = 0x80;
+
+    cpu.step().unwrap();
+
+    assert_eq!(cpu.bus.ppu.t, 4);
+    assert_eq!(cpu.bus.timer.div.wrapping_sub(initial_div), 8);
+
+    // Disable the LCD again.
+    cpu.bus.ppu.lcdc = 0x00;
+
+    cpu.step().unwrap();
+
+    assert_eq!(cpu.bus.ppu.t, 4);
+    assert_eq!(cpu.bus.timer.div.wrapping_sub(initial_div), 12);
 }

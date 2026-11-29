@@ -6,6 +6,9 @@ fn test_get_region() {
     assert_eq!(get_region(0x8000), (0x8000, 0x9FFF));
     assert_eq!(get_region(0x9FFF), (0x8000, 0x9FFF));
     assert_eq!(get_region(0xA000), (0xA000, 0xBFFF));
+    assert_eq!(get_region(0xFE00), (0xFE00, 0xFE9F));
+    assert_eq!(get_region(0xFE9F), (0xFE00, 0xFE9F));
+    assert_eq!(get_region(0xFEA0), (0xFEA0, 0xFEFF));
     assert_eq!(get_region(0xFFFF), (0xFFFF, 0xFFFF));
 }
 
@@ -27,7 +30,9 @@ fn test_write_read() {
     assert_eq!(bus.write_byte(0xFFFE, 0xFF), Some(()));
     assert_eq!(bus.read_byte(0xFFFE), Some(0xFF));
 
-    assert_eq!(bus.read_byte(0x8000), None);
+    // VRAM is now mapped.
+    assert_eq!(bus.read_byte(0x8000), Some(0x00));
+
     assert_eq!(bus.write_byte(0xFFFF, 0x42), Some(()));
 }
 
@@ -62,6 +67,7 @@ fn test_echo_mirroring() {
 
         // Write through Echo, read from WRAM.
         let new_value = value ^ 0xFF;
+
         assert_eq!(bus.write_byte(echo, new_value), Some(()));
         assert_eq!(bus.read_byte(wram), Some(new_value));
     }
@@ -100,10 +106,125 @@ fn test_hram_boundaries_and_isolation() {
 }
 
 #[test]
+fn test_vram_default_values() {
+    let bus = Bus::default();
+
+    assert_eq!(bus.read_byte(0x8000), Some(0x00));
+    assert_eq!(bus.read_byte(0x8FFF), Some(0x00));
+    assert_eq!(bus.read_byte(0x9000), Some(0x00));
+    assert_eq!(bus.read_byte(0x9FFF), Some(0x00));
+}
+
+#[test]
+fn test_vram_read_write() {
+    let mut bus = Bus::default();
+
+    for (addr, value) in [
+        (0x8000, 0x11),
+        (0x8FFF, 0x22),
+        (0x9000, 0x33),
+        (0x9FFF, 0x44),
+    ] {
+        assert_eq!(bus.write_byte(addr, value), Some(()));
+        assert_eq!(bus.read_byte(addr), Some(value));
+    }
+
+    // Each address must retain its own value.
+    assert_eq!(bus.read_byte(0x8000), Some(0x11));
+    assert_eq!(bus.read_byte(0x8FFF), Some(0x22));
+    assert_eq!(bus.read_byte(0x9000), Some(0x33));
+    assert_eq!(bus.read_byte(0x9FFF), Some(0x44));
+
+    // Overwriting one address must not affect another.
+    assert_eq!(bus.write_byte(0x8000, 0xAA), Some(()));
+
+    assert_eq!(bus.read_byte(0x8000), Some(0xAA));
+    assert_eq!(bus.read_byte(0x9FFF), Some(0x44));
+}
+
+#[test]
+fn test_oam_default_values() {
+    let bus = Bus::default();
+
+    assert_eq!(bus.read_byte(0xFE00), Some(0x00));
+    assert_eq!(bus.read_byte(0xFE4F), Some(0x00));
+    assert_eq!(bus.read_byte(0xFE9F), Some(0x00));
+}
+
+#[test]
+fn test_oam_read_write() {
+    let mut bus = Bus::default();
+
+    for (addr, value) in [
+        (0xFE00, 0x12),
+        (0xFE01, 0x34),
+        (0xFE4F, 0x56),
+        (0xFE9F, 0x78),
+    ] {
+        assert_eq!(bus.write_byte(addr, value), Some(()));
+        assert_eq!(bus.read_byte(addr), Some(value));
+    }
+
+    // The last valid OAM address must remain writable.
+    assert_eq!(bus.write_byte(0xFE9F, 0xAB), Some(()));
+
+    assert_eq!(bus.read_byte(0xFE9F), Some(0xAB));
+    assert_eq!(bus.read_byte(0xFE00), Some(0x12));
+}
+
+#[test]
+fn test_vram_oam_memory_isolation() {
+    let mut bus = Bus::default();
+
+    // Write different values to each memory region.
+    assert_eq!(bus.write_byte(0x8000, 0x11), Some(()));
+    assert_eq!(bus.write_byte(0xFE00, 0x22), Some(()));
+    assert_eq!(bus.write_byte(0xC000, 0x33), Some(()));
+    assert_eq!(bus.write_byte(0xFF80, 0x44), Some(()));
+
+    assert_eq!(bus.read_byte(0x8000), Some(0x11));
+    assert_eq!(bus.read_byte(0xFE00), Some(0x22));
+    assert_eq!(bus.read_byte(0xC000), Some(0x33));
+    assert_eq!(bus.read_byte(0xFF80), Some(0x44));
+
+    // Modifying VRAM must not affect OAM or WRAM.
+    assert_eq!(bus.write_byte(0x8000, 0xAA), Some(()));
+
+    assert_eq!(bus.read_byte(0xFE00), Some(0x22));
+    assert_eq!(bus.read_byte(0xC000), Some(0x33));
+
+    // Modifying OAM must not affect VRAM or HRAM.
+    assert_eq!(bus.write_byte(0xFE00, 0xBB), Some(()));
+
+    assert_eq!(bus.read_byte(0x8000), Some(0xAA));
+    assert_eq!(bus.read_byte(0xFF80), Some(0x44));
+}
+
+#[test]
+fn test_unusable_memory_access() {
+    let mut bus = Bus::default();
+
+    // The address immediately before the unusable area
+    // belongs to OAM and must remain accessible.
+    assert_eq!(bus.write_byte(0xFE9F, 0x42), Some(()));
+    assert_eq!(bus.read_byte(0xFE9F), Some(0x42));
+
+    // The unusable area remains unsupported.
+    for addr in [0xFEA0, 0xFEB0, 0xFEFF] {
+        assert_eq!(bus.read_byte(addr), None);
+        assert_eq!(bus.write_byte(addr, 0x99), None);
+    }
+
+    // Rejected writes must not modify the last OAM byte.
+    assert_eq!(bus.read_byte(0xFE9F), Some(0x42));
+}
+
+#[test]
 fn test_unsupported_regions() {
     let mut bus = Bus::default();
 
-    for addr in [0x8000, 0xA000, 0xFE00, 0xFEA0, 0xFF7F] {
+    // VRAM and OAM are no longer unsupported.
+    for addr in [0xA000, 0xBFFF, 0xFEA0, 0xFEFF, 0xFF7F] {
         assert_eq!(
             bus.read_byte(addr),
             None,
@@ -133,6 +254,8 @@ fn test_interrupt_registers_read_write() {
 
     // The registers must remain independent.
     assert_eq!(bus.write_byte(0xFFFF, 0x03), Some(()));
+
+    assert_eq!(bus.read_byte(0xFFFF), Some(0x03));
     assert_eq!(bus.read_byte(0xFF0F), Some(0x15));
 }
 
@@ -144,7 +267,7 @@ fn test_all_region_boundaries() {
     }
 }
 
-// Helper: create a Bus with a synthetic ROM-only cartridge.
+// Create a Bus with a synthetic ROM-only cartridge.
 fn bus_with_rom(rom: Vec<u8>) -> Bus {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.gb");
@@ -157,13 +280,15 @@ fn bus_with_rom(rom: Vec<u8>) -> Bus {
         car,
         wram: [0; 8192],
         hram: [0; 127],
-        iereg: 0x0,
-        ifreg: 0x0,
+        iereg: 0x00,
+        ifreg: 0x00,
+        ppu: PixelProcessingUnit::default(),
         timer: TimerData::default(),
+        dma: DirectMemoryAccess::default(),
     }
 }
 
-// Helper: create valid 32 KiB ROM data.
+// Create valid 32 KiB ROM-only cartridge data.
 fn valid_rom() -> Vec<u8> {
     let mut rom = vec![0; 32768];
 
@@ -183,7 +308,7 @@ fn test_bus_cartridge_read() {
     rom[0x4000] = 0x42;
     rom[0x7FFF] = 0x99;
 
-    let mut bus = bus_with_rom(rom);
+    let bus = bus_with_rom(rom);
 
     assert_eq!(bus.read_byte(0x0000), Some(0x11));
     assert_eq!(bus.read_byte(0x3FFF), Some(0x22));
@@ -198,7 +323,7 @@ fn test_bus_rom_write_protection() {
 
     let mut bus = bus_with_rom(rom);
 
-    bus.write_byte(0x4000, 0xFF);
+    assert_eq!(bus.write_byte(0x4000, 0xFF), None);
 
     // ROM must remain unchanged.
     assert_eq!(bus.read_byte(0x4000), Some(0x42));
@@ -238,9 +363,381 @@ fn test_bus_rom_boundaries() {
     // Last cartridge ROM address.
     assert_eq!(bus.read_byte(0x7FFF), Some(0xAA));
 
-    // First VRAM address, not cartridge ROM.
-    assert_eq!(bus.read_byte(0x8000), None);
+    // First VRAM address is mapped separately from ROM.
+    assert_eq!(bus.read_byte(0x8000), Some(0x00));
+
+    assert_eq!(bus.write_byte(0x8000, 0xBB), Some(()));
+
+    assert_eq!(bus.read_byte(0x8000), Some(0xBB));
+    assert_eq!(bus.read_byte(0x7FFF), Some(0xAA));
 
     // Cartridge RAM is not implemented yet.
     assert_eq!(bus.read_byte(0xA000), None);
+}
+
+#[test]
+fn test_lcdc_register_read_write() {
+    let mut bus = Bus::default();
+
+    // LCDC starts disabled.
+    assert_eq!(bus.read_byte(0xFF40), Some(0x00));
+
+    // Enable LCD and configure its control bits.
+    assert_eq!(bus.write_byte(0xFF40, 0x91), Some(()));
+    assert_eq!(bus.read_byte(0xFF40), Some(0x91));
+
+    // Verify that all eight bits can be written.
+    assert_eq!(bus.write_byte(0xFF40, 0xFF), Some(()));
+    assert_eq!(bus.read_byte(0xFF40), Some(0xFF));
+
+    // Disable LCD.
+    assert_eq!(bus.write_byte(0xFF40, 0x00), Some(()));
+    assert_eq!(bus.read_byte(0xFF40), Some(0x00));
+}
+
+#[test]
+fn test_stat_register_read_write() {
+    let mut bus = Bus::default();
+
+    // Bit 7 reads as 1, and LY matches LYC at startup.
+    assert_eq!(bus.read_byte(0xFF41), Some(0x84));
+
+    // Only bits 3-6 are writable.
+    assert_eq!(bus.write_byte(0xFF41, 0xFF), Some(()));
+    assert_eq!(bus.read_byte(0xFF41), Some(0xFC));
+
+    assert_eq!(bus.write_byte(0xFF41, 0x00), Some(()));
+    assert_eq!(bus.read_byte(0xFF41), Some(0x84));
+
+    for bit in 3..=6 {
+        let value = 1u8 << bit;
+
+        assert_eq!(bus.write_byte(0xFF41, value), Some(()));
+        assert_eq!(bus.read_byte(0xFF41), Some(0x84 | value));
+    }
+
+    // CPU writes cannot change the mode or coincidence bits.
+    assert_eq!(bus.write_byte(0xFF41, 0x07), Some(()));
+    assert_eq!(bus.read_byte(0xFF41), Some(0x84));
+
+    // Enabling the LCD puts the PPU in mode 2.
+    assert_eq!(bus.write_byte(0xFF40, 0x80), Some(()));
+    assert_eq!(bus.read_byte(0xFF41), Some(0x86));
+
+    assert_eq!(bus.write_byte(0xFF41, 0x78), Some(()));
+    assert_eq!(bus.read_byte(0xFF41), Some(0xFE));
+}
+
+#[test]
+fn test_lcdc_enable_initializes_ppu_mode() {
+    let mut bus = Bus::default();
+
+    assert_eq!(bus.read_byte(0xFF40), Some(0x00));
+    assert_eq!(bus.read_byte(0xFF44), Some(0x00));
+    assert_eq!(bus.read_byte(0xFF41), Some(0x84));
+
+    assert_eq!(bus.write_byte(0xFF40, 0x91), Some(()));
+
+    assert_eq!(bus.read_byte(0xFF40), Some(0x91));
+    assert_eq!(bus.ppu.ly, 0);
+    assert_eq!(bus.ppu.t, 0);
+    assert_eq!(bus.read_byte(0xFF41), Some(0x86));
+}
+
+#[test]
+fn test_lcdc_writes_while_enabled_preserve_timing() {
+    let mut bus = Bus::default();
+
+    bus.write_byte(0xFF40, 0x80);
+
+    bus.ppu.tick(700);
+
+    assert_eq!(bus.ppu.ly, 1);
+    assert_eq!(bus.ppu.t, 244);
+    assert_eq!(bus.ppu.stat & 0x03, 3);
+
+    // Changing other LCDC bits must not restart the PPU.
+    assert_eq!(bus.write_byte(0xFF40, 0x91), Some(()));
+
+    assert_eq!(bus.read_byte(0xFF40), Some(0x91));
+    assert_eq!(bus.ppu.ly, 1);
+    assert_eq!(bus.ppu.t, 244);
+    assert_eq!(bus.ppu.stat & 0x03, 3);
+}
+
+#[test]
+fn test_lcdc_disable_resets_timing_without_clearing_memory() {
+    let mut bus = Bus::default();
+
+    bus.write_byte(0x8000, 0xAB);
+    bus.write_byte(0xFE00, 0xCD);
+    bus.write_byte(0xFF47, 0xE4);
+    bus.write_byte(0xFF40, 0x80);
+
+    bus.ppu.tick(700);
+
+    assert_eq!(bus.ppu.ly, 1);
+    assert_eq!(bus.ppu.t, 244);
+
+    // Disabling the LCD resets timing and enters mode 0.
+    assert_eq!(bus.write_byte(0xFF40, 0x00), Some(()));
+
+    assert_eq!(bus.ppu.ly, 0);
+    assert_eq!(bus.ppu.t, 0);
+    assert_eq!(bus.ppu.stat & 0x03, 0);
+    assert_eq!(bus.ppu.stat & 0x04, 0x04);
+
+    // Disabled LCD must not advance.
+    assert_eq!(bus.ppu.tick(1000), 0x00);
+    assert_eq!(bus.ppu.ly, 0);
+    assert_eq!(bus.ppu.t, 0);
+
+    // Disabling the LCD must not erase video memory or palettes.
+    assert_eq!(bus.read_byte(0x8000), Some(0xAB));
+    assert_eq!(bus.read_byte(0xFE00), Some(0xCD));
+    assert_eq!(bus.read_byte(0xFF47), Some(0xE4));
+
+    // Enabling it again starts in mode 2.
+    assert_eq!(bus.write_byte(0xFF40, 0x80), Some(()));
+    assert_eq!(bus.ppu.stat & 0x03, 2);
+}
+
+#[test]
+fn test_stat_irq_on_enabling_oam_interrupt() {
+    let mut bus = Bus::default();
+
+    bus.write_byte(0xFF40, 0x80);
+
+    assert_eq!(bus.ifreg & 0x02, 0);
+
+    // The PPU is in mode 2, so enabling its interrupt raises STAT.
+    assert_eq!(bus.write_byte(0xFF41, 0x20), Some(()));
+    assert_eq!(bus.ifreg & 0x02, 0x02);
+
+    // Clear IF while the shared STAT signal remains high.
+    bus.write_byte(0xFF0F, 0x00);
+
+    // Repeating the same write must not trigger another interrupt.
+    bus.write_byte(0xFF41, 0x20);
+    assert_eq!(bus.ifreg & 0x02, 0);
+
+    // Disable the source to lower the STAT interrupt line.
+    bus.write_byte(0xFF41, 0x00);
+    assert_eq!(bus.ifreg & 0x02, 0);
+
+    // Enabling it again creates a new rising edge.
+    bus.write_byte(0xFF41, 0x20);
+    assert_eq!(bus.ifreg & 0x02, 0x02);
+}
+
+#[test]
+fn test_stat_irq_on_lyc_write_creating_coincidence() {
+    let mut bus = Bus::default();
+
+    // Start with LY != LYC.
+    bus.write_byte(0xFF45, 0x01);
+    bus.write_byte(0xFF40, 0x80);
+    bus.write_byte(0xFF41, 0x40);
+
+    assert_eq!(bus.ppu.ly, 0);
+    assert_eq!(bus.ppu.lyc, 1);
+    assert_eq!(bus.ppu.stat & 0x04, 0);
+    assert_eq!(bus.ifreg & 0x02, 0);
+
+    // Writing LYC = LY activates the coincidence condition.
+    assert_eq!(bus.write_byte(0xFF45, 0x00), Some(()));
+
+    assert_eq!(bus.ppu.stat & 0x04, 0x04);
+    assert_eq!(bus.ifreg & 0x02, 0x02);
+
+    // The same coincidence must not trigger repeatedly.
+    bus.write_byte(0xFF0F, 0x00);
+    bus.write_byte(0xFF45, 0x00);
+
+    assert_eq!(bus.ifreg & 0x02, 0);
+
+    // Break the coincidence, then restore it.
+    bus.write_byte(0xFF45, 0x01);
+
+    assert_eq!(bus.ppu.stat & 0x04, 0);
+    assert_eq!(bus.ifreg & 0x02, 0);
+
+    bus.write_byte(0xFF45, 0x00);
+
+    assert_eq!(bus.ppu.stat & 0x04, 0x04);
+    assert_eq!(bus.ifreg & 0x02, 0x02);
+}
+
+#[test]
+fn test_stat_irq_on_enabling_existing_lyc_coincidence() {
+    let mut bus = Bus::default();
+
+    bus.write_byte(0xFF40, 0x80);
+
+    // LY and LYC already match, but the source is disabled.
+    assert_eq!(bus.ppu.ly, 0);
+    assert_eq!(bus.ppu.lyc, 0);
+    assert_eq!(bus.ifreg & 0x02, 0);
+
+    // Enabling the coincidence source creates a rising edge.
+    assert_eq!(bus.write_byte(0xFF41, 0x40), Some(()));
+    assert_eq!(bus.ifreg & 0x02, 0x02);
+
+    bus.write_byte(0xFF0F, 0x00);
+    bus.write_byte(0xFF41, 0x40);
+
+    assert_eq!(bus.ifreg & 0x02, 0);
+}
+
+#[test]
+fn test_stat_irq_shared_line_does_not_retrigger_between_sources() {
+    let mut bus = Bus::default();
+
+    bus.write_byte(0xFF40, 0x80);
+
+    // Coincidence raises the shared STAT interrupt line.
+    bus.write_byte(0xFF41, 0x40);
+    assert_eq!(bus.ifreg & 0x02, 0x02);
+
+    bus.write_byte(0xFF0F, 0x00);
+
+    // Enable mode 2 while coincidence remains active.
+    bus.write_byte(0xFF41, 0x60);
+    assert_eq!(bus.ifreg & 0x02, 0);
+
+    // Disable coincidence, but mode 2 keeps the shared line high.
+    bus.write_byte(0xFF41, 0x20);
+    assert_eq!(bus.ifreg & 0x02, 0);
+
+    // Disable all sources, then enable mode 2 again.
+    bus.write_byte(0xFF41, 0x00);
+    bus.write_byte(0xFF41, 0x20);
+
+    assert_eq!(bus.ifreg & 0x02, 0x02);
+}
+
+#[test]
+fn test_stat_irq_lcd_disable_and_reenable() {
+    let mut bus = Bus::default();
+
+    // STAT interrupts must not fire while the LCD is disabled.
+    bus.write_byte(0xFF41, 0x20);
+    assert_eq!(bus.ifreg & 0x02, 0);
+
+    // Enabling LCD enters mode 2 and requests STAT.
+    assert_eq!(bus.write_byte(0xFF40, 0x80), Some(()));
+    assert_eq!(bus.ifreg & 0x02, 0x02);
+
+    bus.write_byte(0xFF0F, 0x00);
+
+    // Writing LCDC while it remains enabled must not retrigger.
+    bus.write_byte(0xFF40, 0x91);
+    assert_eq!(bus.ifreg & 0x02, 0);
+
+    // Disabling LCD clears the internal STAT interrupt line.
+    bus.write_byte(0xFF40, 0x00);
+    assert_eq!(bus.ifreg & 0x02, 0);
+
+    // Re-enabling creates a new rising edge in mode 2.
+    bus.write_byte(0xFF40, 0x80);
+    assert_eq!(bus.ifreg & 0x02, 0x02);
+
+    // Other pending interrupts must be preserved.
+    bus.write_byte(0xFF0F, 0x14);
+    bus.write_byte(0xFF40, 0x00);
+    bus.write_byte(0xFF40, 0x80);
+
+    assert_eq!(bus.ifreg, 0x16);
+}
+
+#[test]
+fn test_ppu_scroll_registers_read_write() {
+    let mut bus = Bus::default();
+
+    // Both registers start at zero.
+    assert_eq!(bus.read_byte(0xFF42), Some(0x00));
+    assert_eq!(bus.read_byte(0xFF43), Some(0x00));
+
+    // SCY and SCX can be written independently.
+    assert_eq!(bus.write_byte(0xFF42, 0x42), Some(()));
+    assert_eq!(bus.write_byte(0xFF43, 0x85), Some(()));
+
+    assert_eq!(bus.read_byte(0xFF42), Some(0x42));
+    assert_eq!(bus.read_byte(0xFF43), Some(0x85));
+
+    // Verify that all eight bits are writable.
+    assert_eq!(bus.write_byte(0xFF42, 0xFF), Some(()));
+    assert_eq!(bus.read_byte(0xFF42), Some(0xFF));
+    assert_eq!(bus.read_byte(0xFF43), Some(0x85));
+
+    // Resetting SCX must not modify SCY.
+    assert_eq!(bus.write_byte(0xFF43, 0x00), Some(()));
+
+    assert_eq!(bus.read_byte(0xFF42), Some(0xFF));
+    assert_eq!(bus.read_byte(0xFF43), Some(0x00));
+}
+
+#[test]
+fn test_ly_register_read_only() {
+    let mut bus = Bus::default();
+
+    // LY starts at scanline zero.
+    assert_eq!(bus.read_byte(0xFF44), Some(0x00));
+
+    // CPU writes to LY must be ignored.
+    assert_eq!(bus.write_byte(0xFF44, 0x42), Some(()));
+    assert_eq!(bus.read_byte(0xFF44), Some(0x00));
+
+    assert_eq!(bus.write_byte(0xFF44, 0xFF), Some(()));
+    assert_eq!(bus.read_byte(0xFF44), Some(0x00));
+}
+
+#[test]
+fn test_lyc_register_read_write() {
+    let mut bus = Bus::default();
+
+    assert_eq!(bus.read_byte(0xFF45), Some(0x00));
+
+    assert_eq!(bus.write_byte(0xFF45, 0x42), Some(()));
+    assert_eq!(bus.read_byte(0xFF45), Some(0x42));
+
+    assert_eq!(bus.write_byte(0xFF45, 0xFF), Some(()));
+    assert_eq!(bus.read_byte(0xFF45), Some(0xFF));
+
+    assert_eq!(bus.write_byte(0xFF45, 0x00), Some(()));
+    assert_eq!(bus.read_byte(0xFF45), Some(0x00));
+}
+
+#[test]
+fn test_lyc_comparison_updates_stat() {
+    let mut bus = Bus::default();
+
+    // LY and LYC both start at zero.
+    // STAT bit 2 must therefore be set.
+    assert_eq!(bus.read_byte(0xFF41), Some(0x84));
+
+    // LY != LYC: clear the coincidence flag.
+    assert_eq!(bus.write_byte(0xFF45, 0x42), Some(()));
+    assert_eq!(bus.read_byte(0xFF41), Some(0x80));
+
+    // Enable all writable STAT interrupt bits.
+    assert_eq!(bus.write_byte(0xFF41, 0x78), Some(()));
+    assert_eq!(bus.read_byte(0xFF41), Some(0xF8));
+
+    // LY == LYC: set the coincidence flag.
+    assert_eq!(bus.write_byte(0xFF45, 0x00), Some(()));
+    assert_eq!(bus.read_byte(0xFF41), Some(0xFC));
+
+    // Changing LYC must clear only bit 2.
+    assert_eq!(bus.write_byte(0xFF45, 0x01), Some(()));
+    assert_eq!(bus.read_byte(0xFF41), Some(0xF8));
+
+    // CPU writes to LY must not affect the comparison.
+    assert_eq!(bus.write_byte(0xFF44, 0x01), Some(()));
+    assert_eq!(bus.read_byte(0xFF44), Some(0x00));
+    assert_eq!(bus.read_byte(0xFF41), Some(0xF8));
+
+    // Restore equality.
+    assert_eq!(bus.write_byte(0xFF45, 0x00), Some(()));
+    assert_eq!(bus.read_byte(0xFF41), Some(0xFC));
 }
