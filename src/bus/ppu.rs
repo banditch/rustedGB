@@ -1,5 +1,8 @@
 use ux::u2;
 
+const SCREEN_WIDTH: usize = 160;
+const SCREEN_HEIGHT: usize = 144;
+
 #[derive(Debug)]
 pub struct PixelProcessingUnit {
     pub vram: [u8; 8192],
@@ -17,6 +20,8 @@ pub struct PixelProcessingUnit {
     pub wx: u8,
     pub t: u16,
     pub stat_irq: bool,
+
+    framebuffer: [[u2; SCREEN_WIDTH]; SCREEN_HEIGHT],
 }
 
 impl Default for PixelProcessingUnit {
@@ -37,6 +42,7 @@ impl Default for PixelProcessingUnit {
             wx: 0x0,
             t: 0x0,
             stat_irq: false,
+            framebuffer: [[u2::new(0); SCREEN_WIDTH]; SCREEN_HEIGHT],
         }
     }
 }
@@ -181,6 +187,10 @@ impl PixelProcessingUnit {
             self.vram[(addr + 1 - 0x8000) as usize],
         );
         return Self::decode_tile_row(low, high);
+    }
+
+    fn apply_palette(palette: u8, color: u2) -> u2 {
+        return u2::new(palette >> u8::from(color) * 2 & 0x3);
     }
 }
 

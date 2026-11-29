@@ -1,4 +1,5 @@
 use super::PixelProcessingUnit;
+use super::{SCREEN_HEIGHT, SCREEN_WIDTH};
 
 fn enabled_ppu() -> PixelProcessingUnit {
     let mut ppu = PixelProcessingUnit::default();
@@ -661,4 +662,145 @@ fn tile_row_last_tile() {
     ppu.vram[0x0801] = 0xFF;
 
     assert_eq!(ppu.get_tile_row(0x80, 0), [u2::new(3); 8]);
+}
+
+#[test]
+fn framebuffer_dimensions() {
+    let ppu = PixelProcessingUnit::default();
+
+    assert_eq!(ppu.framebuffer.len(), 144);
+
+    for row in &ppu.framebuffer {
+        assert_eq!(row.len(), 160);
+    }
+
+    assert_eq!(SCREEN_WIDTH, 160);
+    assert_eq!(SCREEN_HEIGHT, 144);
+}
+
+#[test]
+fn framebuffer_default_values() {
+    let ppu = PixelProcessingUnit::default();
+
+    for y in 0..SCREEN_HEIGHT {
+        for x in 0..SCREEN_WIDTH {
+            assert_eq!(
+                ppu.framebuffer[y][x],
+                u2::new(0),
+                "Unexpected pixel value at ({}, {})",
+                x,
+                y
+            );
+        }
+    }
+}
+
+#[test]
+fn framebuffer_pixel_independence() {
+    let mut ppu = PixelProcessingUnit::default();
+
+    ppu.framebuffer[0][0] = u2::new(1);
+    ppu.framebuffer[0][159] = u2::new(2);
+    ppu.framebuffer[143][0] = u2::new(3);
+    ppu.framebuffer[143][159] = u2::new(1);
+
+    assert_eq!(ppu.framebuffer[0][0], u2::new(1));
+    assert_eq!(ppu.framebuffer[0][159], u2::new(2));
+    assert_eq!(ppu.framebuffer[143][0], u2::new(3));
+    assert_eq!(ppu.framebuffer[143][159], u2::new(1));
+
+    // Other pixels must remain unchanged.
+    assert_eq!(ppu.framebuffer[0][1], u2::new(0));
+    assert_eq!(ppu.framebuffer[1][0], u2::new(0));
+    assert_eq!(ppu.framebuffer[72][80], u2::new(0));
+}
+
+#[test]
+fn palette_identity() {
+    const PALETTE: u8 = 0xE4;
+
+    for color in 0..4 {
+        assert_eq!(
+            PixelProcessingUnit::apply_palette(PALETTE, u2::new(color)),
+            u2::new(color)
+        );
+    }
+}
+
+#[test]
+fn palette_inverted() {
+    const PALETTE: u8 = 0x1B;
+
+    for color in 0..4 {
+        assert_eq!(
+            PixelProcessingUnit::apply_palette(PALETTE, u2::new(color)),
+            u2::new(3 - color)
+        );
+    }
+}
+
+#[test]
+fn palette_uniform_shades() {
+    let palettes: [(u8, u8); 4] = [
+        (0x00, 0), // White
+        (0x55, 1), // Light gray
+        (0xAA, 2), // Dark gray
+        (0xFF, 3), // Black
+    ];
+
+    for (palette, shade) in palettes {
+        for color in 0..4 {
+            assert_eq!(
+                PixelProcessingUnit::apply_palette(palette, u2::new(color)),
+                u2::new(shade),
+                "Unexpected shade for palette {:#04X}, color {}",
+                palette,
+                color
+            );
+        }
+    }
+}
+
+#[test]
+fn palette_independent_color_mapping() {
+    // Change one color mapping at a time.
+    for target_color in 0..4u8 {
+        for shade in 0..4u8 {
+            let palette = shade << (target_color * 2);
+
+            for color in 0..4u8 {
+                let expected = if color == target_color { shade } else { 0 };
+
+                assert_eq!(
+                    PixelProcessingUnit::apply_palette(palette, u2::new(color)),
+                    u2::new(expected),
+                    "Unexpected mapping for color {}",
+                    color
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn palette_all_possible_values() {
+    // Test every possible palette and color combination.
+    for palette in 0..=u8::MAX {
+        let expected = [
+            palette % 4,
+            (palette / 4) % 4,
+            (palette / 16) % 4,
+            (palette / 64) % 4,
+        ];
+
+        for color in 0..4u8 {
+            assert_eq!(
+                PixelProcessingUnit::apply_palette(palette, u2::new(color)),
+                u2::new(expected[color as usize]),
+                "Incorrect mapping for palette {:#04X}, color {}",
+                palette,
+                color
+            );
+        }
+    }
 }
