@@ -1,5 +1,4 @@
-use super::PixelProcessingUnit;
-use super::{SCREEN_HEIGHT, SCREEN_WIDTH};
+use super::{OBJ, Object, PixelProcessingUnit, SCREEN_HEIGHT, SCREEN_WIDTH};
 
 fn enabled_ppu() -> PixelProcessingUnit {
     let mut ppu = PixelProcessingUnit::default();
@@ -1544,4 +1543,780 @@ fn window_vblank_and_frame_reset() {
     assert_eq!(ppu.ly, 0);
     assert_eq!(ppu.t, 0);
     assert_eq!(ppu.window, (0, false));
+}
+
+fn write_test_object(
+    ppu: &mut PixelProcessingUnit,
+    index: usize,
+    y: u8,
+    x: u8,
+    tile_id: u8,
+    flags: u8,
+) {
+    let offset = index * 4;
+
+    ppu.oam[offset] = y;
+    ppu.oam[offset + 1] = x;
+    ppu.oam[offset + 2] = tile_id;
+    ppu.oam[offset + 3] = flags;
+}
+
+fn write_object_tile_row(ppu: &mut PixelProcessingUnit, tile_id: u8, row: u8, low: u8, high: u8) {
+    let offset = tile_id as usize * 16 + row as usize * 2;
+
+    ppu.vram[offset] = low;
+    ppu.vram[offset + 1] = high;
+}
+
+fn prepare_object_ppu() -> PixelProcessingUnit {
+    let mut ppu = PixelProcessingUnit::default();
+
+    ppu.set_lcdc(0x93);
+    ppu.bgp = 0xE4;
+    ppu.obp0 = 0xE4;
+    ppu.obp1 = 0xE4;
+
+    ppu
+}
+
+#[test]
+fn obj_default_state() {
+    let ppu = PixelProcessingUnit::default();
+
+    assert_eq!(ppu.objects.0.len(), 10);
+    assert_eq!(ppu.objects.1, 0);
+
+    for obj in &ppu.objects.0 {
+        assert_eq!(obj.y, 0);
+        assert_eq!(obj.x, 0);
+        assert_eq!(obj.tile_id, 0);
+        assert_eq!(obj.flags, 0);
+    }
+
+    assert_eq!(ppu.bg_color_indices, [u2::new(0); SCREEN_WIDTH]);
+}
+
+#[test]
+fn obj_read_first_object() {
+    let mut ppu = PixelProcessingUnit::default();
+
+    write_test_object(&mut ppu, 0, 20, 30, 40, 0xA0);
+
+    let obj = ppu.get_object(0);
+
+    assert_eq!(obj.y, 20);
+    assert_eq!(obj.x, 30);
+    assert_eq!(obj.tile_id, 40);
+    assert_eq!(obj.flags, 0xA0);
+}
+
+#[test]
+fn obj_read_all_oam_entries() {
+    let mut ppu = PixelProcessingUnit::default();
+
+    for i in 0..160 {
+        ppu.oam[i] = i as u8;
+    }
+
+    for i in 0..40 {
+        let obj = ppu.get_object(i);
+        let offset = (i * 4) as u8;
+
+        assert_eq!(obj.y, offset);
+        assert_eq!(obj.x, offset + 1);
+        assert_eq!(obj.tile_id, offset + 2);
+        assert_eq!(obj.flags, offset + 3);
+    }
+}
+
+#[test]
+fn obj_height_lcdc_selection() {
+    let mut ppu = PixelProcessingUnit::default();
+
+    for lcdc in 0..=u8::MAX {
+        ppu.lcdc = lcdc;
+
+        let expected = if lcdc & 0x04 == 0 { 8 } else { 16 };
+
+        assert_eq!(ppu.object_height(), expected);
+    }
+}
+
+#[test]
+fn obj_scanline_intersection_8x8() {
+    let mut ppu = PixelProcessingUnit::default();
+
+    let obj = Object {
+        y: 56,
+        x: 30,
+        tile_id: 0,
+        flags: 0,
+    };
+
+    for ly in 0..144u8 {
+        ppu.ly = ly;
+
+        let expected = (40..48).contains(&ly);
+
+        assert_eq!(
+            ppu.is_object_on_scanline(&obj),
+            expected,
+            "Unexpected intersection at LY={}",
+            ly
+        );
+    }
+}
+
+#[test]
+fn obj_scanline_intersection_8x16() {
+    let mut ppu = PixelProcessingUnit::default();
+    ppu.lcdc = 0x04;
+
+    let obj = Object {
+        y: 56,
+        x: 30,
+        tile_id: 0,
+        flags: 0,
+    };
+
+    for ly in 0..144u8 {
+        ppu.ly = ly;
+
+        let expected = (40..56).contains(&ly);
+
+        assert_eq!(ppu.is_object_on_scanline(&obj), expected);
+    }
+}
+
+#[test]
+fn obj_scanline_negative_vertical_position() {
+    let mut ppu = PixelProcessingUnit::default();
+
+    let obj = Object {
+        y: 12,
+        x: 8,
+        tile_id: 0,
+        flags: 0,
+    };
+
+    // Screen Y = -4.
+    // Visible scanlines: 0..4.
+    for ly in 0..144u8 {
+        ppu.ly = ly;
+
+        assert_eq!(ppu.is_object_on_scanline(&obj), ly < 4);
+    }
+}
+
+#[test]
+fn obj_selection_maximum_ten() {
+    let mut ppu = prepare_object_ppu();
+
+    for i in 0..40 {
+        write_test_object(&mut ppu, i, 16, 100 - i as u8, i as u8, 0);
+    }
+
+    ppu.select_objects();
+
+    assert_eq!(ppu.objects.1, 10);
+
+    // Selection must preserve OAM order, not X priority.
+    for i in 0..10 {
+        assert_eq!(ppu.objects.0[i].tile_id, i as u8);
+    }
+
+    // Sorting must not include objects outside the selection.
+    ppu.sort_objects();
+
+    for i in 0..10 {
+        assert_eq!(ppu.objects.0[i].tile_id, (9 - i) as u8);
+    }
+}
+
+#[test]
+fn obj_selection_ignores_horizontal_position() {
+    let mut ppu = prepare_object_ppu();
+
+    write_test_object(&mut ppu, 0, 16, 0, 1, 0);
+    write_test_object(&mut ppu, 1, 16, 255, 2, 0);
+    write_test_object(&mut ppu, 2, 16, 8, 3, 0);
+
+    ppu.select_objects();
+
+    assert_eq!(ppu.objects.1, 3);
+
+    assert_eq!(ppu.objects.0[0].tile_id, 1);
+    assert_eq!(ppu.objects.0[1].tile_id, 2);
+    assert_eq!(ppu.objects.0[2].tile_id, 3);
+}
+
+#[test]
+fn obj_selection_resets_between_scanlines() {
+    let mut ppu = prepare_object_ppu();
+
+    write_test_object(&mut ppu, 0, 16, 8, 1, 0);
+    write_test_object(&mut ppu, 1, 24, 8, 2, 0);
+
+    ppu.ly = 0;
+    ppu.select_objects();
+
+    assert_eq!(ppu.objects.1, 1);
+    assert_eq!(ppu.objects.0[0].tile_id, 1);
+
+    ppu.ly = 8;
+    ppu.select_objects();
+
+    assert_eq!(ppu.objects.1, 1);
+    assert_eq!(ppu.objects.0[0].tile_id, 2);
+
+    ppu.ly = 16;
+    ppu.select_objects();
+
+    assert_eq!(ppu.objects.1, 0);
+}
+#[test]
+fn obj_tile_address_independent_of_lcdc() {
+    let mut ppu = PixelProcessingUnit::default();
+
+    for lcdc in [0x00, 0x10] {
+        ppu.lcdc = lcdc;
+
+        for tile_id in 0..=u8::MAX {
+            assert_eq!(
+                ppu.object_tile_data_address(tile_id),
+                0x8000 + tile_id as u16 * 16
+            );
+        }
+    }
+}
+
+#[test]
+fn obj_tile_row_decoding() {
+    let mut ppu = PixelProcessingUnit::default();
+
+    write_object_tile_row(&mut ppu, 255, 7, 0b01010101, 0b00110011);
+
+    assert_eq!(
+        ppu.get_object_tile_row(255, 7),
+        [0, 1, 2, 3, 0, 1, 2, 3].map(u2::new)
+    );
+}
+
+#[test]
+fn obj_row_8x8() {
+    let mut ppu = prepare_object_ppu();
+
+    let obj = Object {
+        y: 56,
+        x: 8,
+        tile_id: 5,
+        flags: 0,
+    };
+
+    ppu.ly = 43;
+
+    write_object_tile_row(&mut ppu, 5, 3, 0xFF, 0x00);
+
+    assert_eq!(ppu.get_object_row(&obj), [u2::new(1); 8]);
+}
+
+#[test]
+fn obj_row_8x16_even_and_odd_tiles() {
+    let mut ppu = prepare_object_ppu();
+    ppu.lcdc |= 0x04;
+
+    write_object_tile_row(&mut ppu, 4, 0, 0xFF, 0x00);
+    write_object_tile_row(&mut ppu, 4, 7, 0x00, 0xFF);
+    write_object_tile_row(&mut ppu, 5, 0, 0xFF, 0xFF);
+    write_object_tile_row(&mut ppu, 5, 7, 0xFF, 0x00);
+
+    // Both tile IDs must select the same tile pair.
+    for tile_id in [4, 5] {
+        let obj = Object {
+            y: 16,
+            x: 8,
+            tile_id,
+            flags: 0,
+        };
+
+        for (ly, expected) in [(0, 1), (7, 2), (8, 3), (15, 1)] {
+            ppu.ly = ly;
+
+            assert_eq!(
+                ppu.get_object_row(&obj),
+                [u2::new(expected); 8],
+                "Incorrect tile selection at LY={}",
+                ly
+            );
+        }
+    }
+}
+
+#[test]
+fn obj_row_y_flip_8x8() {
+    let mut ppu = prepare_object_ppu();
+
+    let obj = Object {
+        y: 16,
+        x: 8,
+        tile_id: 1,
+        flags: 0x40,
+    };
+
+    write_object_tile_row(&mut ppu, 1, 0, 0xFF, 0x00);
+    write_object_tile_row(&mut ppu, 1, 7, 0x00, 0xFF);
+
+    ppu.ly = 0;
+
+    assert_eq!(ppu.get_object_row(&obj), [u2::new(2); 8]);
+
+    ppu.ly = 7;
+
+    assert_eq!(ppu.get_object_row(&obj), [u2::new(1); 8]);
+}
+
+#[test]
+fn obj_row_y_flip_8x16() {
+    let mut ppu = prepare_object_ppu();
+    ppu.lcdc |= 0x04;
+
+    let obj = Object {
+        y: 16,
+        x: 8,
+        tile_id: 255,
+        flags: 0x40,
+    };
+
+    write_object_tile_row(&mut ppu, 254, 0, 0xFF, 0x00);
+    write_object_tile_row(&mut ppu, 254, 7, 0x00, 0xFF);
+    write_object_tile_row(&mut ppu, 255, 0, 0xFF, 0xFF);
+    write_object_tile_row(&mut ppu, 255, 7, 0xFF, 0x00);
+
+    for (ly, expected) in [(0, 1), (7, 3), (8, 2), (15, 1)] {
+        ppu.ly = ly;
+
+        assert_eq!(ppu.get_object_row(&obj), [u2::new(expected); 8]);
+    }
+}
+
+#[test]
+fn obj_row_x_flip_and_combined_flips() {
+    let mut ppu = prepare_object_ppu();
+
+    let mut obj = Object {
+        y: 16,
+        x: 8,
+        tile_id: 1,
+        flags: 0x20,
+    };
+
+    write_object_tile_row(&mut ppu, 1, 0, 0b01010101, 0b00110011);
+
+    assert_eq!(
+        ppu.get_object_row(&obj),
+        [3, 2, 1, 0, 3, 2, 1, 0].map(u2::new)
+    );
+
+    // Enable both X-Flip and Y-Flip.
+    obj.flags = 0x60;
+
+    write_object_tile_row(&mut ppu, 1, 7, 0b10000000, 0b01000000);
+
+    assert_eq!(
+        ppu.get_object_row(&obj),
+        [0, 0, 0, 0, 0, 0, 2, 1].map(u2::new)
+    );
+}
+
+#[test]
+fn obj_palette_selection() {
+    let mut ppu = prepare_object_ppu();
+
+    ppu.obp0 = 0xE4;
+    ppu.obp1 = 0x1B;
+
+    let mut obj = Object::default();
+
+    for flags in 0..=u8::MAX {
+        obj.flags = flags;
+
+        let expected = if flags & 0x10 == 0 { 0xE4 } else { 0x1B };
+
+        assert_eq!(ppu.object_palette(&obj), expected);
+    }
+}
+
+#[test]
+fn obj_sort_by_x_coordinate() {
+    let mut ppu = prepare_object_ppu();
+
+    write_test_object(&mut ppu, 0, 16, 50, 1, 0);
+    write_test_object(&mut ppu, 1, 16, 10, 2, 0);
+    write_test_object(&mut ppu, 2, 16, 30, 3, 0);
+
+    ppu.select_objects();
+    ppu.sort_objects();
+
+    assert_eq!(ppu.objects.1, 3);
+
+    assert_eq!(ppu.objects.0[0].tile_id, 2);
+    assert_eq!(ppu.objects.0[1].tile_id, 3);
+    assert_eq!(ppu.objects.0[2].tile_id, 1);
+}
+
+#[test]
+fn obj_sort_preserves_oam_order_on_equal_x() {
+    let mut ppu = prepare_object_ppu();
+
+    write_test_object(&mut ppu, 0, 16, 30, 1, 0);
+    write_test_object(&mut ppu, 1, 16, 10, 2, 0);
+    write_test_object(&mut ppu, 2, 16, 30, 3, 0);
+    write_test_object(&mut ppu, 3, 16, 10, 4, 0);
+
+    ppu.select_objects();
+    ppu.sort_objects();
+
+    let expected = [2, 4, 1, 3];
+
+    for (i, tile_id) in expected.iter().enumerate() {
+        assert_eq!(ppu.objects.0[i].tile_id, *tile_id);
+    }
+}
+
+#[test]
+fn obj_render_disabled() {
+    let mut ppu = prepare_object_ppu();
+
+    write_test_object(&mut ppu, 0, 16, 8, 1, 0);
+    write_object_tile_row(&mut ppu, 1, 0, 0xFF, 0xFF);
+
+    ppu.select_objects();
+    ppu.sort_objects();
+
+    ppu.lcdc &= !0x02;
+    ppu.framebuffer[0].fill(u2::new(1));
+
+    ppu.render_object_scanline();
+
+    assert_eq!(ppu.framebuffer[0], [u2::new(1); SCREEN_WIDTH]);
+}
+
+#[test]
+fn obj_render_basic_and_palette_mapping() {
+    let mut ppu = prepare_object_ppu();
+
+    ppu.obp1 = 0x1B;
+
+    // Screen X = 20.
+    write_test_object(&mut ppu, 0, 16, 28, 1, 0x10);
+
+    // Raw color 1 maps to shade 2.
+    write_object_tile_row(&mut ppu, 1, 0, 0xFF, 0x00);
+
+    ppu.select_objects();
+    ppu.sort_objects();
+    ppu.render_object_scanline();
+
+    for x in 0..SCREEN_WIDTH {
+        let expected = if (20..28).contains(&x) { 2 } else { 0 };
+
+        assert_eq!(ppu.framebuffer[0][x], u2::new(expected));
+    }
+
+    assert_eq!(ppu.framebuffer[1], [u2::new(0); SCREEN_WIDTH]);
+}
+
+#[test]
+fn obj_render_transparent_color_zero() {
+    let mut ppu = prepare_object_ppu();
+
+    // Palette maps all colors to black.
+    ppu.obp0 = 0xFF;
+
+    write_test_object(&mut ppu, 0, 16, 8, 1, 0);
+
+    // First pixel: color 1.
+    // Remaining pixels: transparent color 0.
+    write_object_tile_row(&mut ppu, 1, 0, 0x80, 0x00);
+
+    ppu.framebuffer[0].fill(u2::new(2));
+
+    ppu.select_objects();
+    ppu.sort_objects();
+    ppu.render_object_scanline();
+
+    assert_eq!(ppu.framebuffer[0][0], u2::new(3));
+
+    for x in 1..SCREEN_WIDTH {
+        assert_eq!(ppu.framebuffer[0][x], u2::new(2));
+    }
+}
+
+#[test]
+fn obj_render_horizontal_clipping() {
+    let mut ppu = prepare_object_ppu();
+
+    // Partially visible on the left.
+    write_test_object(&mut ppu, 0, 16, 4, 1, 0);
+
+    // Partially visible on the right.
+    write_test_object(&mut ppu, 1, 16, 164, 2, 0);
+
+    // Completely outside the visible screen.
+    write_test_object(&mut ppu, 2, 16, 0, 3, 0);
+    write_test_object(&mut ppu, 3, 16, 168, 3, 0);
+
+    write_object_tile_row(&mut ppu, 1, 0, 0xFF, 0x00);
+    write_object_tile_row(&mut ppu, 2, 0, 0x00, 0xFF);
+    write_object_tile_row(&mut ppu, 3, 0, 0xFF, 0xFF);
+
+    ppu.select_objects();
+    ppu.sort_objects();
+    ppu.render_object_scanline();
+
+    assert_eq!(ppu.objects.1, 4);
+
+    for x in 0..SCREEN_WIDTH {
+        let expected = match x {
+            0..=3 => 1,
+            156..=159 => 2,
+            _ => 0,
+        };
+
+        assert_eq!(
+            ppu.framebuffer[0][x],
+            u2::new(expected),
+            "Incorrect pixel at X={}",
+            x
+        );
+    }
+}
+
+#[test]
+fn obj_priority_smaller_x_and_equal_x() {
+    let mut ppu = prepare_object_ppu();
+
+    // OBJ 0 has lower priority because of its larger X.
+    write_test_object(&mut ppu, 0, 16, 12, 1, 0);
+
+    // OBJ 1 and OBJ 2 share the same X.
+    // OBJ 1 wins because it appears first in OAM.
+    write_test_object(&mut ppu, 1, 16, 8, 2, 0);
+    write_test_object(&mut ppu, 2, 16, 8, 3, 0);
+
+    write_object_tile_row(&mut ppu, 1, 0, 0xFF, 0x00);
+    write_object_tile_row(&mut ppu, 2, 0, 0x00, 0xFF);
+    write_object_tile_row(&mut ppu, 3, 0, 0xFF, 0xFF);
+
+    ppu.select_objects();
+    ppu.sort_objects();
+    ppu.render_object_scanline();
+
+    for x in 0..SCREEN_WIDTH {
+        let expected = match x {
+            0..=7 => 2,
+            8..=11 => 1,
+            _ => 0,
+        };
+
+        assert_eq!(ppu.framebuffer[0][x], u2::new(expected));
+    }
+}
+
+#[test]
+fn obj_priority_transparent_and_hidden_pixels() {
+    let mut ppu = prepare_object_ppu();
+
+    // Higher-priority OBJ is behind BG.
+    write_test_object(&mut ppu, 0, 16, 8, 1, 0x80);
+
+    // Lower-priority OBJ is in front of BG.
+    write_test_object(&mut ppu, 1, 16, 8, 2, 0);
+
+    // Higher-priority OBJ:
+    // X=0: transparent.
+    // X=1: color 1.
+    // X=2: color 1.
+    write_object_tile_row(&mut ppu, 1, 0, 0x60, 0x00);
+
+    // Lower-priority OBJ: color 3 everywhere.
+    write_object_tile_row(&mut ppu, 2, 0, 0xFF, 0xFF);
+
+    ppu.bg_color_indices[0] = u2::new(2);
+    ppu.bg_color_indices[1] = u2::new(2);
+    ppu.bg_color_indices[2] = u2::new(0);
+
+    ppu.framebuffer[0][0] = u2::new(2);
+    ppu.framebuffer[0][1] = u2::new(2);
+
+    ppu.select_objects();
+    ppu.sort_objects();
+    ppu.render_object_scanline();
+
+    // Transparent OBJ allows the lower-priority OBJ.
+    assert_eq!(ppu.framebuffer[0][0], u2::new(3));
+
+    // Hidden winning OBJ blocks the lower-priority OBJ.
+    assert_eq!(ppu.framebuffer[0][1], u2::new(2));
+
+    // Winning OBJ is visible over BG color 0.
+    assert_eq!(ppu.framebuffer[0][2], u2::new(1));
+}
+
+#[test]
+fn obj_priority_uses_raw_bg_and_window_colors() {
+    let mut ppu = prepare_object_ppu();
+
+    // Enable BG, Window and OBJ.
+    // BG map: 0x9800.
+    // Window map: 0x9C00.
+    ppu.lcdc = 0xF3;
+
+    // Every BG color becomes white.
+    ppu.bgp = 0x00;
+
+    // Window starts at screen X=4.
+    ppu.wx = 11;
+    ppu.window = (0, true);
+
+    // BG tile 0 has raw color 1.
+    write_object_tile_row(&mut ppu, 0, 0, 0xFF, 0x00);
+
+    // Window tile 1 has raw color 0.
+    ppu.vram[0x1C00..0x2000].fill(1);
+
+    // OBJ tile 2 has raw color 3.
+    write_object_tile_row(&mut ppu, 2, 0, 0xFF, 0xFF);
+
+    // OBJ is behind BG and Window.
+    write_test_object(&mut ppu, 0, 16, 8, 2, 0x80);
+
+    ppu.select_objects();
+    ppu.sort_objects();
+
+    ppu.render_bg_scanline();
+    ppu.render_window_scanline();
+    ppu.render_object_scanline();
+
+    for x in 0..4 {
+        assert_eq!(ppu.bg_color_indices[x], u2::new(1));
+        assert_eq!(ppu.framebuffer[0][x], u2::new(0));
+    }
+
+    for x in 4..8 {
+        assert_eq!(ppu.bg_color_indices[x], u2::new(0));
+        assert_eq!(ppu.framebuffer[0][x], u2::new(3));
+    }
+
+    // Disabling BG must clear all previous raw indices.
+    ppu.lcdc &= !0x01;
+
+    ppu.render_bg_scanline();
+    ppu.render_window_scanline();
+    ppu.render_object_scanline();
+
+    assert_eq!(ppu.bg_color_indices, [u2::new(0); SCREEN_WIDTH]);
+
+    for x in 0..8 {
+        assert_eq!(ppu.framebuffer[0][x], u2::new(3));
+    }
+}
+
+#[test]
+fn obj_tick_selection_and_rendering() {
+    let mut ppu = prepare_object_ppu();
+
+    write_test_object(&mut ppu, 0, 16, 8, 1, 0);
+    write_object_tile_row(&mut ppu, 1, 0, 0xFF, 0xFF);
+
+    // Before the end of mode 2.
+    ppu.tick(79);
+
+    assert_eq!(ppu.objects.1, 0);
+    assert_eq!(ppu.stat & 0x03, 2);
+
+    // End of mode 2.
+    ppu.tick(1);
+
+    assert_eq!(ppu.objects.1, 1);
+    assert_eq!(ppu.stat & 0x03, 3);
+
+    // Before the end of mode 3.
+    ppu.tick(171);
+
+    assert_eq!(ppu.t, 251);
+    assert_eq!(ppu.framebuffer[0][0], u2::new(0));
+
+    // End of mode 3.
+    ppu.tick(1);
+
+    assert_eq!(ppu.t, 252);
+    assert_eq!(ppu.stat & 0x03, 0);
+    assert_eq!(ppu.framebuffer[0][0], u2::new(3));
+
+    // HBlank must not render the scanline again.
+    ppu.obp0 = 0x00;
+    ppu.tick(4);
+
+    assert_eq!(ppu.framebuffer[0][0], u2::new(3));
+}
+
+#[test]
+fn obj_reset_on_lcd_toggle_and_vblank_protection() {
+    let mut ppu = prepare_object_ppu();
+
+    write_test_object(&mut ppu, 0, 16, 8, 1, 0);
+    write_object_tile_row(&mut ppu, 1, 0, 0xFF, 0xFF);
+
+    ppu.select_objects();
+
+    assert_eq!(ppu.objects.1, 1);
+
+    let previous_frame = ppu.framebuffer;
+
+    for ly in 144..=153 {
+        ppu.ly = ly;
+        ppu.render_object_scanline();
+    }
+
+    assert_eq!(ppu.framebuffer, previous_frame);
+
+    ppu.set_lcdc(0x13);
+
+    assert_eq!(ppu.objects.1, 0);
+    assert_eq!(ppu.ly, 0);
+    assert_eq!(ppu.t, 0);
+
+    ppu.set_lcdc(0x93);
+
+    assert_eq!(ppu.objects.1, 0);
+}
+
+#[test]
+fn obj_height_change_between_modes() {
+    let mut ppu = prepare_object_ppu();
+
+    // Enable 8x16 objects.
+    ppu.lcdc |= 0x04;
+
+    ppu.ly = 12;
+
+    // Tile ID 255 would overflow if an invalid second
+    // tile were selected after switching to 8x8.
+    write_test_object(&mut ppu, 0, 16, 8, 255, 0);
+
+    ppu.select_objects();
+    ppu.sort_objects();
+
+    assert_eq!(ppu.objects.1, 1);
+
+    // Switch to 8x8 before rendering.
+    ppu.lcdc &= !0x04;
+
+    ppu.framebuffer[12].fill(u2::new(2));
+
+    ppu.render_object_scanline();
+
+    // The previously selected OBJ no longer intersects LY.
+    assert_eq!(ppu.framebuffer[12], [u2::new(2); SCREEN_WIDTH]);
 }

@@ -3,6 +3,14 @@ use ux::u2;
 const SCREEN_WIDTH: usize = 160;
 const SCREEN_HEIGHT: usize = 144;
 
+#[derive(Debug, Default, Clone, Copy)]
+struct Object {
+    y: u8,
+    x: u8,
+    tile_id: u8,
+    flags: u8,
+}
+
 #[derive(Debug)]
 pub struct PixelProcessingUnit {
     pub vram: [u8; 8192],
@@ -26,7 +34,11 @@ pub struct PixelProcessingUnit {
 
     window: (u8, bool),
 
+    objects: ([Object; 10], usize),
+
     framebuffer: [[u2; SCREEN_WIDTH]; SCREEN_HEIGHT],
+
+    bg_color_indices: [u2; SCREEN_WIDTH],
 }
 
 impl Default for PixelProcessingUnit {
@@ -48,7 +60,9 @@ impl Default for PixelProcessingUnit {
             t: 0x0,
             stat_irq: false,
             window: (0x0, false),
+            objects: ([Object::default(); 10], 0x0),
             framebuffer: [[u2::new(0); SCREEN_WIDTH]; SCREEN_HEIGHT],
+            bg_color_indices: [u2::new(0); SCREEN_WIDTH],
         }
     }
 }
@@ -70,7 +84,7 @@ impl PixelProcessingUnit {
             self.window = (0, false);
             self.t = 0;
             self.ly = 0;
-
+            self.objects.1 = 0;
             if new {
                 self.stat = (self.stat & 0xFC) | 0x2;
                 self.update_stat();
@@ -158,9 +172,15 @@ impl PixelProcessingUnit {
             self.t += advance as u16;
             remaining -= advance;
 
+            if mode == 0x2 && self.t == 80 {
+                self.select_objects();
+                self.sort_objects();
+            }
+
             if mode == 0x3 && self.t == 252 {
                 self.render_bg_scanline();
                 self.render_window_scanline();
+                self.render_object_scanline();
             }
 
             if self.t == 456 {
@@ -242,6 +262,7 @@ impl PixelProcessingUnit {
 
         if self.lcdc & 0x1 == 0 {
             self.framebuffer[self.ly as usize].fill(u2::new(0));
+            self.bg_color_indices.fill(u2::new(0));
             return;
         }
 
@@ -251,7 +272,10 @@ impl PixelProcessingUnit {
                 (i as u8).wrapping_add(self.scx),
                 self.ly.wrapping_add(self.scy),
             );
+            self.bg_color_indices[i] = pixel;
+
             let color = Self::apply_palette(self.bgp, pixel);
+
             self.framebuffer[self.ly as usize][i] = color;
         }
     }
@@ -277,11 +301,151 @@ impl PixelProcessingUnit {
                 (i - x) as u8,
                 self.window.0,
             );
+            self.bg_color_indices[i as usize] = pixel;
+
             let color = Self::apply_palette(self.bgp, pixel);
+
             self.framebuffer[self.ly as usize][i as usize] = color;
         }
 
         self.window.0 += 1;
+    }
+
+    fn render_object_scanline(&mut self) {
+        if self.ly as usize >= SCREEN_HEIGHT || self.lcdc & 0x2 == 0 {
+            return;
+        }
+
+        let mut occupied = [false; SCREEN_WIDTH];
+
+        for obj in &self.objects.0[..self.objects.1] {
+            if !self.is_object_on_scanline(obj) {
+                continue;
+            }
+
+            let x = obj.x as i16 - 8;
+            let row = self.get_object_row(obj);
+            let palette = self.object_palette(obj);
+
+            for (i, pixel) in row.iter().enumerate() {
+                let screen_x = x + i as i16;
+                if screen_x < 0 || screen_x >= SCREEN_WIDTH as i16 {
+                    continue;
+                }
+                if *pixel == u2::new(0) {
+                    continue;
+                }
+                if occupied[screen_x as usize] {
+                    continue;
+                } else {
+                    occupied[screen_x as usize] = true
+                }
+
+                if obj.flags & 0x80 != 0 && self.bg_color_indices[screen_x as usize] != u2::new(0) {
+                    continue;
+                }
+
+                self.framebuffer[self.ly as usize][screen_x as usize] =
+                    Self::apply_palette(palette, *pixel);
+            }
+        }
+    }
+}
+
+trait OBJ {
+    fn get_object(&self, index: usize) -> Object;
+    fn object_height(&self) -> u8;
+    fn is_object_on_scanline(&self, obj: &Object) -> bool;
+    fn select_objects(&mut self);
+    fn object_tile_data_address(&self, tile_id: u8) -> u16;
+    fn get_object_tile_row(&self, tile_id: u8, row: u8) -> [u2; 8];
+    fn get_object_row(&self, obj: &Object) -> [u2; 8];
+    fn object_palette(&self, obj: &Object) -> u8;
+    fn sort_objects(&mut self);
+}
+
+impl OBJ for PixelProcessingUnit {
+    fn get_object(&self, index: usize) -> Object {
+        let i = index * 4;
+        return Object {
+            y: self.oam[i],
+            x: self.oam[i + 1],
+            tile_id: self.oam[i + 2],
+            flags: self.oam[i + 3],
+        };
+    }
+
+    fn object_height(&self) -> u8 {
+        return if self.lcdc & 0x4 == 0 { 0x8 } else { 0x10 };
+    }
+
+    fn is_object_on_scanline(&self, obj: &Object) -> bool {
+        let y = obj.y as i16 - 16;
+        let ly = self.ly as i16;
+
+        return ly >= y && ly < y + self.object_height() as i16;
+    }
+
+    fn select_objects(&mut self) {
+        self.objects.1 = 0;
+        for i in 0..40 {
+            if self.objects.1 == 10 {
+                break;
+            }
+            let obj = self.get_object(i);
+            if self.is_object_on_scanline(&obj) {
+                self.objects.0[self.objects.1] = obj;
+                self.objects.1 += 1;
+            }
+        }
+    }
+
+    fn object_tile_data_address(&self, tile_id: u8) -> u16 {
+        return 0x8000 + 0x10 * tile_id as u16;
+    }
+
+    fn get_object_tile_row(&self, tile_id: u8, row: u8) -> [u2; 8] {
+        let addr: u16 = self.object_tile_data_address(tile_id) + (row as u16 * 2);
+        let (low, high) = (
+            self.vram[(addr - 0x8000) as usize],
+            self.vram[(addr + 1 - 0x8000) as usize],
+        );
+        return Self::decode_tile_row(low, high);
+    }
+
+    fn get_object_row(&self, obj: &Object) -> [u2; 8] {
+        let y = obj.y as i16 - 16;
+        let mut row = self.ly as i16 - y;
+        if obj.flags & 0x40 != 0 {
+            row = self.object_height() as i16 - 1 - row;
+        }
+        let mut tile_id = obj.tile_id;
+        if self.object_height() == 0x10 {
+            tile_id &= 0xFE;
+        }
+        if row >= 8 {
+            tile_id += 1;
+            row -= 8;
+        }
+        let mut res = self.get_object_tile_row(tile_id, row as u8);
+
+        if obj.flags & 0x20 != 0 {
+            res.reverse();
+        }
+
+        res
+    }
+
+    fn object_palette(&self, obj: &Object) -> u8 {
+        return if obj.flags & 0x10 == 0 {
+            self.obp0
+        } else {
+            self.obp1
+        };
+    }
+
+    fn sort_objects(&mut self) {
+        self.objects.0[..self.objects.1].sort_by_key(|obj| obj.x);
     }
 }
 
