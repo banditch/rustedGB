@@ -804,3 +804,316 @@ fn palette_all_possible_values() {
         }
     }
 }
+
+#[test]
+fn bg_tile_map_address_low() {
+    let mut ppu = PixelProcessingUnit::default();
+    ppu.lcdc = 0x00;
+
+    assert_eq!(ppu.bg_tile_map_address(), 0x9800);
+}
+
+#[test]
+fn bg_tile_map_address_high() {
+    let mut ppu = PixelProcessingUnit::default();
+    ppu.lcdc = 0x08;
+
+    assert_eq!(ppu.bg_tile_map_address(), 0x9C00);
+}
+
+#[test]
+fn bg_tile_id_map_low() {
+    let mut ppu = PixelProcessingUnit::default();
+    ppu.lcdc = 0x00;
+
+    ppu.vram[0x1800] = 0x12;
+    ppu.vram[0x1843] = 0x34;
+    ppu.vram[0x1BFF] = 0x56;
+
+    assert_eq!(ppu.get_bg_tile_id(0, 0), 0x12);
+    assert_eq!(ppu.get_bg_tile_id(3, 2), 0x34);
+    assert_eq!(ppu.get_bg_tile_id(31, 31), 0x56);
+}
+
+#[test]
+fn bg_tile_id_map_high() {
+    let mut ppu = PixelProcessingUnit::default();
+    ppu.lcdc = 0x08;
+
+    ppu.vram[0x1C00] = 0x12;
+    ppu.vram[0x1C43] = 0x34;
+    ppu.vram[0x1FFF] = 0x56;
+
+    assert_eq!(ppu.get_bg_tile_id(0, 0), 0x12);
+    assert_eq!(ppu.get_bg_tile_id(3, 2), 0x34);
+    assert_eq!(ppu.get_bg_tile_id(31, 31), 0x56);
+}
+
+#[test]
+fn bg_pixel_inside_tile() {
+    let mut ppu = PixelProcessingUnit::default();
+    ppu.lcdc = 0x11;
+
+    ppu.vram[0x1800] = 1;
+
+    // Tile 1, row 3, column 2: color 3.
+    ppu.vram[0x0016] = 0b00100000;
+    ppu.vram[0x0017] = 0b00100000;
+
+    assert_eq!(ppu.get_bg_pixel(2, 3), u2::new(3));
+    assert_eq!(ppu.get_bg_pixel(1, 3), u2::new(0));
+    assert_eq!(ppu.get_bg_pixel(2, 2), u2::new(0));
+}
+
+#[test]
+fn bg_pixel_tile_boundaries() {
+    let mut ppu = PixelProcessingUnit::default();
+    ppu.lcdc = 0x11;
+
+    ppu.vram[0x1800] = 0;
+    ppu.vram[0x1801] = 1;
+    ppu.vram[0x1820] = 2;
+
+    // Tile 0, row 0, column 7: color 1.
+    ppu.vram[0x0000] = 0x01;
+
+    // Tile 1, row 0, column 0: color 2.
+    ppu.vram[0x0011] = 0x80;
+
+    // Tile 2, row 0, column 0: color 3.
+    ppu.vram[0x0020] = 0x80;
+    ppu.vram[0x0021] = 0x80;
+
+    assert_eq!(ppu.get_bg_pixel(7, 0), u2::new(1));
+    assert_eq!(ppu.get_bg_pixel(8, 0), u2::new(2));
+    assert_eq!(ppu.get_bg_pixel(0, 8), u2::new(3));
+}
+
+#[test]
+fn bg_pixel_max_coordinates() {
+    let mut ppu = PixelProcessingUnit::default();
+    ppu.lcdc = 0x19;
+
+    ppu.vram[0x1FFF] = 1;
+
+    // Tile 1, row 7, column 7: color 3.
+    ppu.vram[0x001E] = 0x01;
+    ppu.vram[0x001F] = 0x01;
+
+    assert_eq!(ppu.get_bg_pixel(255, 255), u2::new(3));
+}
+
+#[test]
+fn bg_pixel_signed_tile_addressing() {
+    let mut ppu = PixelProcessingUnit::default();
+    ppu.lcdc = 0x01;
+
+    // Tile ID -1 points to address 0x8FF0.
+    ppu.vram[0x1800] = 0xFF;
+    ppu.vram[0x0FF0] = 0x80;
+    ppu.vram[0x0FF1] = 0x80;
+
+    assert_eq!(ppu.get_bg_pixel(0, 0), u2::new(3));
+    assert_eq!(ppu.get_bg_pixel(1, 0), u2::new(0));
+}
+
+#[test]
+fn bg_scanline_full_width() {
+    let mut ppu = PixelProcessingUnit::default();
+    ppu.lcdc = 0x91;
+    ppu.bgp = 0xE4;
+    ppu.ly = 0;
+
+    // Tile 0, row 0: all pixels have color 1.
+    ppu.vram[0x0000] = 0xFF;
+
+    ppu.render_bg_scanline();
+
+    assert_eq!(ppu.framebuffer[0], [u2::new(1); SCREEN_WIDTH]);
+
+    // Other scanlines must remain unchanged.
+    assert_eq!(ppu.framebuffer[1], [u2::new(0); SCREEN_WIDTH]);
+}
+
+#[test]
+fn bg_scanline_palette_mapping() {
+    let mut ppu = PixelProcessingUnit::default();
+    ppu.lcdc = 0x91;
+    ppu.bgp = 0x1B;
+
+    // Raw color 1 becomes shade 2.
+    ppu.vram[0x0000] = 0xFF;
+
+    ppu.render_bg_scanline();
+
+    assert_eq!(ppu.framebuffer[0], [u2::new(2); SCREEN_WIDTH]);
+}
+
+#[test]
+fn bg_scanline_horizontal_scroll() {
+    let mut ppu = PixelProcessingUnit::default();
+    ppu.lcdc = 0x91;
+    ppu.bgp = 0xE4;
+    ppu.scx = 7;
+
+    ppu.vram[0x1800] = 0;
+    ppu.vram[0x1801] = 1;
+
+    // Tile 0: last pixel has color 1.
+    ppu.vram[0x0000] = 0x01;
+
+    // Tile 1: first pixel has color 2.
+    ppu.vram[0x0011] = 0x80;
+
+    ppu.render_bg_scanline();
+
+    assert_eq!(ppu.framebuffer[0][0], u2::new(1));
+    assert_eq!(ppu.framebuffer[0][1], u2::new(2));
+    assert_eq!(ppu.framebuffer[0][2], u2::new(0));
+}
+
+#[test]
+fn bg_scanline_vertical_scroll() {
+    let mut ppu = PixelProcessingUnit::default();
+    ppu.lcdc = 0x91;
+    ppu.bgp = 0xE4;
+    ppu.ly = 5;
+    ppu.scy = 6;
+
+    // Background Y = 11: tile row 1, local row 3.
+    ppu.vram[0x1820] = 1;
+    ppu.vram[0x0016] = 0xFF;
+    ppu.vram[0x0017] = 0xFF;
+
+    ppu.render_bg_scanline();
+
+    for x in 0..8 {
+        assert_eq!(ppu.framebuffer[5][x], u2::new(3));
+    }
+
+    assert_eq!(ppu.framebuffer[5][8], u2::new(0));
+    assert_eq!(ppu.framebuffer[4][0], u2::new(0));
+}
+
+#[test]
+fn bg_scanline_scroll_wrapping() {
+    let mut ppu = PixelProcessingUnit::default();
+    ppu.lcdc = 0x91;
+    ppu.bgp = 0xE4;
+
+    ppu.scx = 255;
+    ppu.scy = 255;
+    ppu.ly = 1;
+
+    // Background Y wraps from 256 to 0.
+    // Screen X 0 points to background X 255.
+    // Screen X 1 points to background X 0.
+    ppu.vram[0x181F] = 1;
+    ppu.vram[0x1800] = 2;
+
+    // Tile 1, last pixel: color 1.
+    ppu.vram[0x0010] = 0x01;
+
+    // Tile 2, first pixel: color 2.
+    ppu.vram[0x0021] = 0x80;
+
+    ppu.render_bg_scanline();
+
+    assert_eq!(ppu.framebuffer[1][0], u2::new(1));
+    assert_eq!(ppu.framebuffer[1][1], u2::new(2));
+    assert_eq!(ppu.framebuffer[1][2], u2::new(0));
+}
+
+#[test]
+fn bg_scanline_disabled() {
+    let mut ppu = PixelProcessingUnit::default();
+    ppu.lcdc = 0x90;
+    ppu.bgp = 0xFF;
+    ppu.ly = 10;
+
+    ppu.framebuffer[10].fill(u2::new(3));
+    ppu.framebuffer[11].fill(u2::new(2));
+
+    ppu.render_bg_scanline();
+
+    // Disabled background must be white regardless of BGP.
+    assert_eq!(ppu.framebuffer[10], [u2::new(0); SCREEN_WIDTH]);
+
+    assert_eq!(ppu.framebuffer[11], [u2::new(2); SCREEN_WIDTH]);
+}
+
+#[test]
+fn bg_render_at_mode3_end() {
+    let mut ppu = PixelProcessingUnit::default();
+
+    ppu.set_lcdc(0x91);
+    ppu.bgp = 0xE4;
+    ppu.vram[0x0000] = 0xFF;
+
+    ppu.tick(251);
+
+    assert_eq!(ppu.stat & 0x03, 3);
+    assert_eq!(ppu.framebuffer[0][0], u2::new(0));
+
+    ppu.tick(1);
+
+    assert_eq!(ppu.stat & 0x03, 0);
+    assert_eq!(ppu.framebuffer[0][0], u2::new(1));
+
+    // Changing the palette during HBlank must not
+    // cause the current scanline to be rendered again.
+    ppu.bgp = 0xFF;
+    ppu.tick(4);
+
+    assert_eq!(ppu.framebuffer[0][0], u2::new(1));
+}
+
+#[test]
+fn bg_render_multiple_scanlines_and_vblank() {
+    let mut ppu = PixelProcessingUnit::default();
+
+    ppu.set_lcdc(0x91);
+    ppu.bgp = 0xE4;
+
+    // Tile 0, row 0: color 1.
+    ppu.vram[0x0000] = 0xFF;
+
+    // Tile 0, row 1: color 2.
+    ppu.vram[0x0003] = 0xFF;
+
+    // Tile 0, row 2: color 3.
+    ppu.vram[0x0004] = 0xFF;
+    ppu.vram[0x0005] = 0xFF;
+
+    ppu.tick(456 * 2 + 252);
+
+    assert_eq!(ppu.ly, 2);
+    assert_eq!(ppu.t, 252);
+
+    assert_eq!(ppu.framebuffer[0], [u2::new(1); SCREEN_WIDTH]);
+
+    assert_eq!(ppu.framebuffer[1], [u2::new(2); SCREEN_WIDTH]);
+
+    assert_eq!(ppu.framebuffer[2], [u2::new(3); SCREEN_WIDTH]);
+
+    assert_eq!(ppu.framebuffer[3], [u2::new(0); SCREEN_WIDTH]);
+
+    // Enter VBlank.
+    ppu.tick(456 * 142 - 252);
+
+    assert_eq!(ppu.ly, 144);
+    assert_eq!(ppu.stat & 0x03, 1);
+
+    let previous_frame = ppu.framebuffer;
+
+    // Rendering during VBlank must not change the framebuffer.
+    for ly in 144..=153 {
+        ppu.ly = ly;
+        ppu.render_bg_scanline();
+    }
+
+    ppu.ly = 144;
+    ppu.tick(456 * 9);
+
+    assert_eq!(ppu.framebuffer, previous_frame);
+}

@@ -147,6 +147,10 @@ impl PixelProcessingUnit {
             self.t += advance as u16;
             remaining -= advance;
 
+            if mode == 0x3 && self.t == 252 {
+                self.render_bg_scanline();
+            }
+
             if self.t == 456 {
                 self.t = 0;
                 if self.ly == 153 {
@@ -191,6 +195,45 @@ impl PixelProcessingUnit {
 
     fn apply_palette(palette: u8, color: u2) -> u2 {
         return u2::new(palette >> u8::from(color) * 2 & 0x3);
+    }
+
+    fn bg_tile_map_address(&self) -> u16 {
+        return if self.lcdc & 0x8 == 0 { 0x9800 } else { 0x9C00 };
+    }
+
+    fn get_bg_tile_id(&self, tile_x: u8, tile_y: u8) -> u8 {
+        return self.vram[self.bg_tile_map_address() as usize
+            + 32 * tile_y as usize
+            + tile_x as usize
+            - 0x8000];
+    }
+
+    fn get_bg_pixel(&self, x: u8, y: u8) -> u2 {
+        let tile: (u8, u8) = (x / 8, y / 8);
+        let pixel: (u8, u8) = (x % 8, y % 8);
+        return self.get_tile_row(self.get_bg_tile_id(tile.0, tile.1), pixel.1)[pixel.0 as usize];
+    }
+}
+
+impl PixelProcessingUnit {
+    fn render_bg_scanline(&mut self) {
+        if self.ly as usize >= SCREEN_HEIGHT {
+            return;
+        }
+
+        if self.lcdc & 0x1 == 0 {
+            self.framebuffer[self.ly as usize].fill(u2::new(0));
+            return;
+        }
+
+        for i in 0..SCREEN_WIDTH {
+            let pixel = self.get_bg_pixel(
+                (i as u8).wrapping_add(self.scx),
+                self.ly.wrapping_add(self.scy),
+            );
+            let color = Self::apply_palette(self.bgp, pixel);
+            self.framebuffer[self.ly as usize][i] = color;
+        }
     }
 }
 
