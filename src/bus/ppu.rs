@@ -7,6 +7,7 @@ const SCREEN_HEIGHT: usize = 144;
 pub struct PixelProcessingUnit {
     pub vram: [u8; 8192],
     pub oam: [u8; 160],
+
     pub lcdc: u8,
     pub stat: u8,
     pub scx: u8,
@@ -18,8 +19,12 @@ pub struct PixelProcessingUnit {
     pub obp1: u8,
     pub wy: u8,
     pub wx: u8,
+
     pub t: u16,
+
     pub stat_irq: bool,
+
+    window: (u8, bool),
 
     framebuffer: [[u2; SCREEN_WIDTH]; SCREEN_HEIGHT],
 }
@@ -42,6 +47,7 @@ impl Default for PixelProcessingUnit {
             wx: 0x0,
             t: 0x0,
             stat_irq: false,
+            window: (0x0, false),
             framebuffer: [[u2::new(0); SCREEN_WIDTH]; SCREEN_HEIGHT],
         }
     }
@@ -58,23 +64,24 @@ impl PixelProcessingUnit {
 
     pub fn set_lcdc(&mut self, byte: u8) -> bool {
         let (new, lc): (bool, bool) = (byte & 0x80 != 0, self.lcdc & 0x80 != 0);
+        let mut res = false;
         self.lcdc = byte;
         if new != lc {
+            self.window = (0, false);
+            self.t = 0;
+            self.ly = 0;
+
             if new {
-                self.t = 0;
-                self.ly = 0;
                 self.stat = (self.stat & 0xFC) | 0x2;
                 self.update_stat();
-                return self.stat_req();
+                res = self.stat_req();
             } else {
-                self.t = 0;
-                self.ly = 0;
                 self.stat = self.stat & 0xFC;
                 self.stat_irq = false;
                 self.update_stat();
             }
         }
-        return false;
+        return res;
     }
 
     pub fn stat_req(&mut self) -> bool {
@@ -126,6 +133,10 @@ impl PixelProcessingUnit {
                 0
             };
 
+            if mode == 0x2 && self.t == 0x0 && self.ly == self.wy {
+                self.window.1 = true;
+            }
+
             self.stat = (self.stat & !0x03) | mode;
 
             if self.stat_req() {
@@ -149,12 +160,14 @@ impl PixelProcessingUnit {
 
             if mode == 0x3 && self.t == 252 {
                 self.render_bg_scanline();
+                self.render_window_scanline();
             }
 
             if self.t == 456 {
                 self.t = 0;
                 if self.ly == 153 {
                     self.ly = 0;
+                    self.window = (0, false);
                 } else {
                     self.ly += 1;
                 }
@@ -201,17 +214,23 @@ impl PixelProcessingUnit {
         return if self.lcdc & 0x8 == 0 { 0x9800 } else { 0x9C00 };
     }
 
-    fn get_bg_tile_id(&self, tile_x: u8, tile_y: u8) -> u8 {
-        return self.vram[self.bg_tile_map_address() as usize
-            + 32 * tile_y as usize
-            + tile_x as usize
-            - 0x8000];
+    fn get_tile_id(&self, map_address: u16, tile_x: u8, tile_y: u8) -> u8 {
+        return self.vram[map_address as usize + 32 * tile_y as usize + tile_x as usize - 0x8000];
     }
 
-    fn get_bg_pixel(&self, x: u8, y: u8) -> u2 {
+    fn get_tile_map_pixel(&self, map_address: u16, x: u8, y: u8) -> u2 {
         let tile: (u8, u8) = (x / 8, y / 8);
         let pixel: (u8, u8) = (x % 8, y % 8);
-        return self.get_tile_row(self.get_bg_tile_id(tile.0, tile.1), pixel.1)[pixel.0 as usize];
+        return self.get_tile_row(self.get_tile_id(map_address, tile.0, tile.1), pixel.1)
+            [pixel.0 as usize];
+    }
+
+    fn window_tile_map_address(&self) -> u16 {
+        return if self.lcdc & 0x40 == 0 {
+            0x9800
+        } else {
+            0x9C00
+        };
     }
 }
 
@@ -227,13 +246,42 @@ impl PixelProcessingUnit {
         }
 
         for i in 0..SCREEN_WIDTH {
-            let pixel = self.get_bg_pixel(
+            let pixel = self.get_tile_map_pixel(
+                self.bg_tile_map_address(),
                 (i as u8).wrapping_add(self.scx),
                 self.ly.wrapping_add(self.scy),
             );
             let color = Self::apply_palette(self.bgp, pixel);
             self.framebuffer[self.ly as usize][i] = color;
         }
+    }
+
+    fn render_window_scanline(&mut self) {
+        if self.ly as usize >= SCREEN_HEIGHT
+            || self.lcdc & 0x1 == 0
+            || self.lcdc & 0x20 == 0
+            || !self.window.1
+        {
+            return;
+        }
+
+        let x: i16 = self.wx as i16 - 7;
+
+        if x >= SCREEN_WIDTH as i16 {
+            return;
+        }
+
+        for i in x.max(0)..SCREEN_WIDTH as i16 {
+            let pixel = self.get_tile_map_pixel(
+                self.window_tile_map_address(),
+                (i - x) as u8,
+                self.window.0,
+            );
+            let color = Self::apply_palette(self.bgp, pixel);
+            self.framebuffer[self.ly as usize][i as usize] = color;
+        }
+
+        self.window.0 += 1;
     }
 }
 
