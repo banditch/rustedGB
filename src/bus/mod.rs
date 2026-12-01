@@ -140,3 +140,5 @@ fn get_region(addr: u16) -> (u16, u16) {
 #[cfg(test)]
 #[path = "../../tests/unit/cpu/bus.rs"]
 mod bus;
+
+mod frontend_access;

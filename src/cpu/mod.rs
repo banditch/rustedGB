@@ -1,6 +1,7 @@
 use crate::{bus::Bus, bus::dma::DMA, cpu::interrupt::Interrupt, cpu::timer::Timer, reg::Register};
 use std::io::{Error, ErrorKind};
 mod cb;
+mod frontend_access;
 mod instructor;
 mod interrupt;
 mod timer;
