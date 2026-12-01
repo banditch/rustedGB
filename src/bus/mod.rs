@@ -1,5 +1,10 @@
-use crate::{bus::timer::TimerData, cartridge::Cartridge};
+use crate::{
+    bus::{dma::DirectMemoryAccess, ppu::PixelProcessingUnit, timer::TimerData},
+    cartridge::Cartridge,
+};
 
+pub mod dma;
+mod ppu;
 mod timer;
 
 const REGIONS: [(u16, u16); 10] = [
@@ -20,9 +25,11 @@ pub struct Bus {
     car: Cartridge,
     wram: [u8; 8192],
     hram: [u8; 127],
-    iereg: u8,
-    ifreg: u8,
+    pub iereg: u8,
+    pub ifreg: u8,
+    pub ppu: PixelProcessingUnit,
     pub timer: TimerData,
+    pub dma: DirectMemoryAccess,
 }
 
 impl Default for Bus {
@@ -33,7 +40,9 @@ impl Default for Bus {
             hram: [0x0; 127],
             iereg: 0x0,
             ifreg: 0x0,
+            ppu: PixelProcessingUnit::default(),
             timer: TimerData::default(),
+            dma: DirectMemoryAccess::default(),
         }
     }
 }
@@ -42,11 +51,11 @@ impl Bus {
     pub fn read_byte(&self, addr: u16) -> Option<u8> {
         match get_region(addr) {
             (0x0000, 0x7FFF) => self.car.read_byte(addr), // C ROM,
-            (0x8000, 0x9FFF) => None,                     // VRAM,
+            (0x8000, 0x9FFF) => Some(self.ppu.vram[(addr - 0x8000) as usize]), // VRAM,
             (0xA000, 0xBFFF) => None,                     // C RAM,
             (0xC000, 0xDFFF) => Some(self.wram[(addr - 0xC000) as usize]), // WRAM
             (0xE000, 0xFDFF) => Some(self.wram[(addr - 0xE000) as usize]), // WRAM ECHO,
-            (0xFE00, 0xFE9F) => None,                     // OAM,
+            (0xFE00, 0xFE9F) => Some(self.ppu.oam[(addr - 0xFE00) as usize]), // OAM,
             (0xFEA0, 0xFEFF) => None,                     // UNUSABLE,
             (0xFF00, 0xFF7F) => match addr {
                 0xFF04 => Some((self.timer.div >> 8) as u8),
@@ -54,6 +63,18 @@ impl Bus {
                 0xFF06 => Some(self.timer.tma),
                 0xFF07 => Some(self.timer.tac | 0xF8),
                 0xFF0F => Some(self.ifreg),
+                0xFF40 => Some(self.ppu.lcdc),
+                0xFF41 => Some(self.ppu.stat | 0x80),
+                0xFF42 => Some(self.ppu.scy),
+                0xFF43 => Some(self.ppu.scx),
+                0xFF44 => Some(self.ppu.ly),
+                0xFF45 => Some(self.ppu.lyc),
+                0xFF46 => Some(0x0),
+                0xFF47 => Some(self.ppu.bgp),
+                0xFF48 => Some(self.ppu.obp0),
+                0xFF49 => Some(self.ppu.obp1),
+                0xFF4A => Some(self.ppu.wy),
+                0xFF4B => Some(self.ppu.wx),
                 _ => None,
             }, // IO REG,
             (0xFF80, 0xFFFE) => Some(self.hram[(addr - 0xFF80) as usize]), // HRAM
@@ -65,15 +86,39 @@ impl Bus {
     pub fn write_byte(&mut self, addr: u16, byte: u8) -> Option<()> {
         match get_region(addr) {
             (0x0000, 0x7FFF) => None, // C ROM,
-            (0x8000, 0x9FFF) => None, // VRAM,
+            (0x8000, 0x9FFF) => Some(self.ppu.vram[(addr - 0x8000) as usize] = byte), // VRAM,
             (0xA000, 0xBFFF) => None, // C RAM,
             (0xC000, 0xDFFF) => Some(self.wram[(addr - 0xC000) as usize] = byte), // WRAM
             (0xE000, 0xFDFF) => Some(self.wram[(addr - 0xE000) as usize] = byte), // WRAM ECHO,
-            (0xFE00, 0xFE9F) => None, // OAM,
+            (0xFE00, 0xFE9F) => Some(self.ppu.oam[(addr - 0xFE00) as usize] = byte), // OAM,
             (0xFEA0, 0xFEFF) => None, // UNUSABLE,
             (0xFF00, 0xFF7F) => match addr {
                 0xFF04..=0xFF07 => Some(self.timer.write(addr, byte)),
                 0xFF0F => Some(self.ifreg = byte),
+                0xFF40 => Some(if self.ppu.set_lcdc(byte) {
+                    self.ifreg |= 0x02
+                }),
+                0xFF41 => Some({
+                    self.ppu.stat = (self.ppu.stat & 0x07) | (byte & 0x78);
+                    if self.ppu.stat_req() {
+                        self.ifreg |= 0x02;
+                    }
+                }),
+                0xFF42 => Some(self.ppu.scy = byte),
+                0xFF43 => Some(self.ppu.scx = byte),
+                0xFF44 => Some(()),
+                0xFF45 => Some({
+                    self.ppu.set_lyc(byte);
+                    if self.ppu.stat_req() {
+                        self.ifreg |= 0x02;
+                    }
+                }),
+                0xFF46 => Some(self.dma.start(byte)),
+                0xFF47 => Some(self.ppu.bgp = byte),
+                0xFF48 => Some(self.ppu.obp0 = byte),
+                0xFF49 => Some(self.ppu.obp1 = byte),
+                0xFF4A => Some(self.ppu.wy = byte),
+                0xFF4B => Some(self.ppu.wx = byte),
                 _ => None,
             }, // IO REG,
             (0xFF80, 0xFFFE) => Some(self.hram[(addr - 0xFF80) as usize] = byte), // HRAM
@@ -95,3 +140,5 @@ fn get_region(addr: u16) -> (u16, u16) {
 #[cfg(test)]
 #[path = "../../tests/unit/cpu/bus.rs"]
 mod bus;
+
+mod frontend_access;

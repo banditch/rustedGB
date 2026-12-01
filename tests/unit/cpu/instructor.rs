@@ -27,11 +27,11 @@ fn test_invalid_opcode() {
 fn test_instruction_fetch_error() {
     let mut cpu = Cpu::default();
 
-    cpu.pc = 0x8000;
+    cpu.pc = 0xFEA0;
 
     assert_eq!(cpu.step().unwrap_err().kind(), ErrorKind::InvalidData);
 
-    assert_eq!(cpu.pc, 0x8000);
+    assert_eq!(cpu.pc, 0xFEA0);
 }
 
 #[test]
@@ -120,8 +120,8 @@ fn test_ld_memory_read_error() {
 
     let mut cpu = Cpu::default();
 
-    // HL points to unimplemented VRAM.
-    cpu.reg.set_pair(u3::new(6), 0x8000);
+    // HL points to the unmapped FEA0-FEFF region.
+    cpu.reg.set_pair(u3::new(6), 0xFEA0);
 
     // LD B,(HL)
     let opcode = 0x46;
@@ -140,7 +140,7 @@ fn test_ld_memory_write_error() {
 
     let mut cpu = Cpu::default();
 
-    cpu.reg.set_pair(u3::new(6), 0x8000);
+    cpu.reg.set_pair(u3::new(6), 0xFEA0);
     cpu.reg.set_reg(u3::new(2), 0x42);
 
     // LD (HL),B
@@ -365,7 +365,7 @@ fn test_alu_hl_read_error() {
     cpu.bus.write_byte(0xC000, 0x86); // ADD A,(HL)
 
     cpu.reg.set_reg(u3::new(0), 0x42);
-    cpu.reg.set_pair(u3::new(6), 0x8000);
+    cpu.reg.set_pair(u3::new(6), 0xFEA0);
 
     cpu.reg.flags.c = true;
     cpu.reg.update_flag_reg();
@@ -459,9 +459,9 @@ fn test_immediate_load_fetch_error() {
 
     let mut cpu = Cpu::default();
 
-    // LD B,d8 at the end of echo RAM; next address is unsupported OAM.
-    cpu.bus.write_byte(0xFDFF, 0x06);
-    cpu.pc = 0xFDFF;
+    // LD B,d8 at the last OAM byte; its operand is in the unmapped area.
+    cpu.bus.write_byte(0xFE9F, 0x06);
+    cpu.pc = 0xFE9F;
 
     cpu.reg.set_reg(u3::new(2), 0x42);
     cpu.reg.set_reg(u3::new(1), 0xB0);
@@ -469,7 +469,7 @@ fn test_immediate_load_fetch_error() {
     assert_eq!(cpu.step().unwrap_err().kind(), ErrorKind::InvalidData);
 
     // Opcode fetched; immediate byte could not be fetched.
-    assert_eq!(cpu.pc, 0xFE00);
+    assert_eq!(cpu.pc, 0xFEA0);
 
     // Destination and flags remain unchanged.
     assert_eq!(cpu.reg.get_reg(u3::new(2)), 0x42);
@@ -487,8 +487,8 @@ fn test_immediate_load_memory_write_error() {
     cpu.bus.write_byte(0xC000, 0x36); // LD (HL),d8
     cpu.bus.write_byte(0xC001, 0xAB);
 
-    // VRAM is not implemented.
-    cpu.reg.set_pair(u3::new(6), 0x8000);
+    // The FEA0-FEFF region is not mapped.
+    cpu.reg.set_pair(u3::new(6), 0xFEA0);
     cpu.reg.set_reg(u3::new(1), 0xB0);
 
     assert_eq!(cpu.step().unwrap_err().kind(), ErrorKind::InvalidData);
@@ -497,7 +497,7 @@ fn test_immediate_load_memory_write_error() {
     assert_eq!(cpu.pc, 0xC002);
 
     // HL and flags remain unchanged.
-    assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x8000);
+    assert_eq!(cpu.reg.get_pair(u3::new(6)), 0xFEA0);
     assert_eq!(cpu.reg.get_reg(u3::new(1)), 0xB0);
 }
 
@@ -665,8 +665,8 @@ fn test_inc_dec_hl_read_errors() {
         cpu.pc = 0xC000;
         cpu.bus.write_byte(0xC000, opcode);
 
-        // Unimplemented VRAM.
-        cpu.reg.set_pair(u3::new(6), 0x8000);
+        // Unmapped FEA0-FEFF region.
+        cpu.reg.set_pair(u3::new(6), 0xFEA0);
         cpu.reg.flags.c = true;
         cpu.reg.update_flag_reg();
 
@@ -682,7 +682,7 @@ fn test_inc_dec_hl_read_errors() {
         assert_eq!(cpu.pc, 0xC001);
 
         // No changes before the failed read.
-        assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x8000);
+        assert_eq!(cpu.reg.get_pair(u3::new(6)), 0xFEA0);
         assert_eq!(cpu.reg.get_reg(u3::new(1)), f_before);
     }
 }
@@ -848,16 +848,16 @@ fn test_16bit_immediate_load_fetch_errors() {
             let original_f = cpu.reg.get_reg(u3::new(1));
 
             if fail_on_high_byte {
-                // Opcode at FDFE; low byte at FDFF.
-                // High byte at FE00 is unavailable (OAM).
-                cpu.pc = 0xFDFE;
-                cpu.bus.write_byte(0xFDFE, opcode);
-                cpu.bus.write_byte(0xFDFF, 0xAA);
+                // Opcode at FE9E; low byte at FE9F.
+                // High byte at FEA0 is unavailable (unmapped area).
+                cpu.pc = 0xFE9E;
+                cpu.bus.write_byte(0xFE9E, opcode);
+                cpu.bus.write_byte(0xFE9F, 0xAA);
             } else {
-                // Opcode at FDFF.
-                // Low byte at FE00 is unavailable (OAM).
-                cpu.pc = 0xFDFF;
-                cpu.bus.write_byte(0xFDFF, opcode);
+                // Opcode at FE9F.
+                // Low byte at FEA0 is unavailable (unmapped area).
+                cpu.pc = 0xFE9F;
+                cpu.bus.write_byte(0xFE9F, opcode);
             }
 
             assert_eq!(
@@ -868,7 +868,7 @@ fn test_16bit_immediate_load_fetch_errors() {
             );
 
             // PC advances for successfully fetched bytes only.
-            assert_eq!(cpu.pc, 0xFE00);
+            assert_eq!(cpu.pc, 0xFEA0);
 
             // No destination may be modified.
             assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1234);
@@ -1269,10 +1269,10 @@ fn test_indirect_load_memory_errors() {
     for opcode in [0x02u8, 0x0A, 0x12, 0x1A, 0x22, 0x2A, 0x32, 0x3A] {
         let mut cpu = Cpu::default();
 
-        // All address sources point to unsupported VRAM.
-        cpu.reg.set_pair(u3::new(2), 0x8000);
-        cpu.reg.set_pair(u3::new(4), 0x8000);
-        cpu.reg.set_pair(u3::new(6), 0x8000);
+        // All address sources point to the unmapped FEA0-FEFF region.
+        cpu.reg.set_pair(u3::new(2), 0xFEA0);
+        cpu.reg.set_pair(u3::new(4), 0xFEA0);
+        cpu.reg.set_pair(u3::new(6), 0xFEA0);
 
         cpu.reg.set_reg(u3::new(0), 0x42);
 
@@ -1295,14 +1295,14 @@ fn test_indirect_load_memory_errors() {
         assert_eq!(cpu.reg.get_reg(u3::new(0)), 0x42);
 
         // BC and DE never change.
-        assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x8000);
-        assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x8000);
+        assert_eq!(cpu.reg.get_pair(u3::new(2)), 0xFEA0);
+        assert_eq!(cpu.reg.get_pair(u3::new(4)), 0xFEA0);
 
         // HL updates before attempting memory access.
         let expected_hl = match opcode >> 4 {
-            2 => 0x8001,
-            3 => 0x7FFF,
-            _ => 0x8000,
+            2 => 0xFEA1,
+            3 => 0xFE9F,
+            _ => 0xFEA0,
         };
 
         assert_eq!(
@@ -1538,9 +1538,9 @@ fn test_relative_jump_offset_fetch_error() {
     for opcode in [0x18u8, 0x20, 0x28, 0x30, 0x38] {
         let mut cpu = Cpu::default();
 
-        // Opcode at 0xFDFF is readable; operand at 0xFE00 is not.
-        cpu.pc = 0xFDFF;
-        assert_eq!(cpu.bus.write_byte(0xFDFF, opcode), Some(()));
+        // Opcode at the last OAM byte is readable; operand at 0xFEA0 is not.
+        cpu.pc = 0xFE9F;
+        assert_eq!(cpu.bus.write_byte(0xFE9F, opcode), Some(()));
 
         cpu.reg.set_reg(u3::new(0), 0x42);
         cpu.reg.flags.z = true;
@@ -1557,7 +1557,7 @@ fn test_relative_jump_offset_fetch_error() {
 
         // The offset must be fetched even when
         // the jump condition would be false.
-        assert_eq!(cpu.pc, 0xFE00);
+        assert_eq!(cpu.pc, 0xFEA0);
         assert_eq!(cpu.reg.get_reg(u3::new(0)), 0x42);
         assert_eq!(cpu.reg.get_reg(u3::new(1)), f_before);
     }
@@ -2029,12 +2029,12 @@ fn test_push_memory_errors() {
     use std::io::ErrorKind;
     use ux::u3;
 
-    // First write fails in unsupported VRAM.
+    // The first stack write fails at 0xFEA0 (unmapped area).
     {
         let mut cpu = Cpu::default();
 
         cpu.pc = 0xC100;
-        cpu.sp = 0x8001;
+        cpu.sp = 0xFEA1;
         cpu.reg.set_pair(u3::new(2), 0x1234);
 
         assert_eq!(cpu.bus.write_byte(0xC100, 0xC5), Some(()));
@@ -2043,7 +2043,7 @@ fn test_push_memory_errors() {
 
         assert_eq!(error.kind(), ErrorKind::Unsupported);
         assert_eq!(cpu.pc, 0xC101);
-        assert_eq!(cpu.sp, 0x8000);
+        assert_eq!(cpu.sp, 0xFEA0);
         assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1234);
     }
 
@@ -2100,7 +2100,7 @@ fn test_pop_memory_errors() {
             let mut cpu = Cpu::default();
 
             cpu.pc = 0xC100;
-            cpu.sp = if second_read_fails { 0xFDFF } else { 0xFE00 };
+            cpu.sp = if second_read_fails { 0xFE9F } else { 0xFEA0 };
 
             cpu.reg.set_reg(u3::new(0), 0xA5);
             cpu.reg.set_pair(u3::new(2), 0x1234);
@@ -2117,7 +2117,7 @@ fn test_pop_memory_errors() {
             assert_eq!(cpu.bus.write_byte(0xC100, opcode), Some(()));
 
             if second_read_fails {
-                assert_eq!(cpu.bus.write_byte(0xFDFF, 0xFF), Some(()));
+                assert_eq!(cpu.bus.write_byte(0xFE9F, 0xFF), Some(()));
             }
 
             let error = cpu.step().unwrap_err();
@@ -2125,7 +2125,7 @@ fn test_pop_memory_errors() {
             assert_eq!(error.kind(), ErrorKind::Unsupported);
 
             assert_eq!(cpu.pc, 0xC101);
-            assert_eq!(cpu.sp, 0xFE00);
+            assert_eq!(cpu.sp, 0xFEA0);
 
             // Neither POP BC nor POP AF should
             // modify registers on a failed read.
@@ -2359,7 +2359,7 @@ fn test_call_operand_fetch_failures() {
         (0xD4, false, true),
         (0xDC, false, false),
     ] {
-        for start_pc in [0xFDFFu16, 0xFDFE] {
+        for start_pc in [0xFE9Fu16, 0xFE9E] {
             let mut cpu = Cpu::default();
 
             cpu.pc = start_pc;
@@ -2372,10 +2372,10 @@ fn test_call_operand_fetch_failures() {
 
             assert_eq!(cpu.bus.write_byte(start_pc, opcode), Some(()));
 
-            // At 0xFDFF the FIRST operand read fails.
-            // At 0xFDFE the SECOND operand read fails.
-            if start_pc == 0xFDFE {
-                assert_eq!(cpu.bus.write_byte(0xFDFF, 0x34), Some(()));
+            // At 0xFE9F the first operand read fails.
+            // At 0xFE9E the second operand read fails.
+            if start_pc == 0xFE9E {
+                assert_eq!(cpu.bus.write_byte(0xFE9F, 0x34), Some(()));
             }
 
             let error = cpu.step().unwrap_err();
@@ -2387,7 +2387,7 @@ fn test_call_operand_fetch_failures() {
             );
 
             // Only successful fetches advance PC.
-            assert_eq!(cpu.pc, 0xFE00);
+            assert_eq!(cpu.pc, 0xFEA0);
             assert_eq!(cpu.sp, 0xD000);
             assert_eq!(cpu.reg.get_reg(ux::u3::new(1)), original_f);
         }
@@ -2407,7 +2407,7 @@ fn test_call_ret_stack_memory_errors() {
         (0xD4, false, false),
         (0xDC, false, true),
     ] {
-        for initial_sp in [0x8001u16, 0xC001] {
+        for initial_sp in [0xFEA1u16, 0xC001] {
             let mut cpu = Cpu::default();
 
             cpu.pc = 0xC1A0;
@@ -2432,9 +2432,9 @@ fn test_call_ret_stack_memory_errors() {
             assert_eq!(cpu.pc, 0xC1A3);
             assert_eq!(cpu.reg.get_reg(u3::new(1)), original_f);
 
-            if initial_sp == 0x8001 {
-                // First write fails at unsupported VRAM (0x8000).
-                assert_eq!(cpu.sp, 0x8000);
+            if initial_sp == 0xFEA1 {
+                // First write fails at the unmapped address 0xFEA0.
+                assert_eq!(cpu.sp, 0xFEA0);
             } else {
                 // First write at 0xC000 succeeds.
                 // Second write at 0xBFFF fails.
@@ -2452,7 +2452,7 @@ fn test_call_ret_stack_memory_errors() {
         (0xD0, false, false),
         (0xD8, false, true),
     ] {
-        for initial_sp in [0xFE00u16, 0xFDFF] {
+        for initial_sp in [0xFEA0u16, 0xFE9F] {
             let mut cpu = Cpu::default();
 
             cpu.pc = 0xC1A0;
@@ -2466,9 +2466,9 @@ fn test_call_ret_stack_memory_errors() {
 
             assert_eq!(cpu.bus.write_byte(0xC1A0, opcode), Some(()));
 
-            if initial_sp == 0xFDFF {
-                // First read succeeds from echo RAM; second fails in OAM.
-                assert_eq!(cpu.bus.write_byte(0xFDFF, 0xA7), Some(()));
+            if initial_sp == 0xFE9F {
+                // First read succeeds from OAM; second fails at 0xFEA0.
+                assert_eq!(cpu.bus.write_byte(0xFE9F, 0xA7), Some(()));
             }
 
             let error = cpu.step().unwrap_err();
@@ -2477,7 +2477,7 @@ fn test_call_ret_stack_memory_errors() {
 
             // PC must not receive a partial return address.
             assert_eq!(cpu.pc, 0xC1A1);
-            assert_eq!(cpu.sp, 0xFE00);
+            assert_eq!(cpu.sp, 0xFEA0);
             assert_eq!(cpu.reg.get_reg(u3::new(1)), original_f);
         }
     }
@@ -2669,7 +2669,7 @@ fn test_jp_operand_fetch_errors() {
         (0xD2, false, true),
         (0xDA, false, false),
     ] {
-        for start_pc in [0xFDFFu16, 0xFDFE] {
+        for start_pc in [0xFE9Fu16, 0xFE9E] {
             let mut cpu = Cpu::default();
 
             cpu.pc = start_pc;
@@ -2684,10 +2684,10 @@ fn test_jp_operand_fetch_errors() {
 
             assert_eq!(cpu.bus.write_byte(start_pc, opcode), Some(()));
 
-            if start_pc == 0xFDFE {
-                // First operand can be fetched from echo RAM.
-                // Second operand at 0xFE00 cannot.
-                assert_eq!(cpu.bus.write_byte(0xFDFF, 0x34), Some(()));
+            if start_pc == 0xFE9E {
+                // First operand can be fetched from OAM.
+                // Second operand at 0xFEA0 cannot.
+                assert_eq!(cpu.bus.write_byte(0xFE9F, 0x34), Some(()));
             }
 
             let error = cpu.step().unwrap_err();
@@ -2699,7 +2699,7 @@ fn test_jp_operand_fetch_errors() {
             );
 
             // Failed fetch does not advance PC.
-            assert_eq!(cpu.pc, 0xFE00);
+            assert_eq!(cpu.pc, 0xFEA0);
             assert_eq!(cpu.sp, 0xD000);
             assert_eq!(cpu.reg.get_reg(u3::new(0)), 0xA5);
             assert_eq!(cpu.reg.get_reg(u3::new(1)), original_f);
@@ -2875,7 +2875,7 @@ fn test_rst_first_write_failure() {
         let mut cpu = Cpu::default();
 
         cpu.pc = 0xC1AB;
-        cpu.sp = 0x8001;
+        cpu.sp = 0xFEA1;
 
         cpu.reg.flags.z = true;
         cpu.reg.flags.c = true;
@@ -2891,7 +2891,7 @@ fn test_rst_first_write_failure() {
         assert_eq!(cpu.pc, 0xC1AC);
 
         // SP was decremented before the failed write.
-        assert_eq!(cpu.sp, 0x8000);
+        assert_eq!(cpu.sp, 0xFEA0);
 
         // Flags must remain unchanged.
         assert!(cpu.reg.flags.z);
@@ -3179,9 +3179,9 @@ fn test_immediate_alu_fetch_errors() {
     for opcode in [0xC6u8, 0xCE, 0xD6, 0xDE, 0xE6, 0xEE, 0xF6, 0xFE] {
         let mut cpu = Cpu::default();
 
-        // Opcode is readable at 0xFDFF,
-        // operand is inaccessible at 0xFE00.
-        cpu.pc = 0xFDFF;
+        // Opcode is readable at 0xFE9F,
+        // operand is inaccessible at 0xFEA0.
+        cpu.pc = 0xFE9F;
         cpu.sp = 0xD000;
 
         cpu.reg.set_reg(u3::new(0), 0xA5);
@@ -3196,7 +3196,7 @@ fn test_immediate_alu_fetch_errors() {
         let original_a = cpu.reg.get_reg(u3::new(0));
         let original_f = cpu.reg.get_reg(u3::new(1));
 
-        assert_eq!(cpu.bus.write_byte(0xFDFF, opcode), Some(()));
+        assert_eq!(cpu.bus.write_byte(0xFE9F, opcode), Some(()));
 
         let error = cpu.step().unwrap_err();
 
@@ -3207,7 +3207,7 @@ fn test_immediate_alu_fetch_errors() {
         );
 
         // Opcode fetch succeeds; operand fetch fails.
-        assert_eq!(cpu.pc, 0xFE00);
+        assert_eq!(cpu.pc, 0xFEA0);
 
         // CPU state must remain unchanged.
         assert_eq!(cpu.sp, 0xD000);
@@ -3430,10 +3430,10 @@ fn test_sp_instruction_fetch_errors() {
     // LD (a16),SP needs two operand bytes.
     // E8 and F8 need one operand byte.
     let cases = [
-        (0x08u8, 0xFDFFu16), // First operand fails
-        (0x08, 0xFDFE),      // Second operand fails
-        (0xE8, 0xFDFF),      // Signed offset fails
-        (0xF8, 0xFDFF),      // Signed offset fails
+        (0x08u8, 0xFE9Fu16), // First operand fails
+        (0x08, 0xFE9E),      // Second operand fails
+        (0xE8, 0xFE9F),      // Signed offset fails
+        (0xF8, 0xFE9F),      // Signed offset fails
     ];
 
     for (opcode, start_pc) in cases {
@@ -3455,10 +3455,10 @@ fn test_sp_instruction_fetch_errors() {
 
         assert_eq!(cpu.bus.write_byte(start_pc, opcode), Some(()));
 
-        if start_pc == 0xFDFE {
-            // Low address byte succeeds in echo RAM;
-            // high byte at 0xFE00 fails.
-            assert_eq!(cpu.bus.write_byte(0xFDFF, 0x34), Some(()));
+        if start_pc == 0xFE9E {
+            // Low address byte succeeds in OAM;
+            // high byte at 0xFEA0 fails.
+            assert_eq!(cpu.bus.write_byte(0xFE9F, 0x34), Some(()));
         }
 
         let error = cpu.step().unwrap_err();
@@ -3469,7 +3469,7 @@ fn test_sp_instruction_fetch_errors() {
             "opcode={opcode:#04X}, start_pc={start_pc:#06X}"
         );
 
-        assert_eq!(cpu.pc, 0xFE00);
+        assert_eq!(cpu.pc, 0xFEA0);
         assert_eq!(cpu.sp, 0x12FF);
         assert_eq!(cpu.reg.get_pair(u3::new(6)), 0xC123);
         assert_eq!(cpu.reg.get_reg(u3::new(0)), 0xA5);
@@ -3487,7 +3487,7 @@ fn test_ld_a16_sp_memory_errors() {
     use std::io::ErrorKind;
     use ux::u3;
 
-    for destination in [0x8000u16, 0xFDFF, 0xFF00] {
+    for destination in [0xFEA0u16, 0xFE9F, 0xFF00] {
         let mut cpu = Cpu::default();
 
         cpu.pc = 0xC100;
@@ -3511,8 +3511,8 @@ fn test_ld_a16_sp_memory_errors() {
             assert_eq!(cpu.bus.write_byte(address, value), Some(()));
         }
 
-        if destination == 0xFDFF {
-            assert_eq!(cpu.bus.write_byte(0xFDFF, 0x77), Some(()));
+        if destination == 0xFE9F {
+            assert_eq!(cpu.bus.write_byte(0xFE9F, 0x77), Some(()));
         }
 
         let error = cpu.step().unwrap_err();
@@ -3532,10 +3532,10 @@ fn test_ld_a16_sp_memory_errors() {
         assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x1234);
         assert_eq!(cpu.reg.get_reg(u3::new(1)), original_f);
 
-        if destination == 0xFDFF {
-            // First write succeeds in echo RAM at 0xFDFF.
-            // Second write fails in OAM at 0xFE00.
-            assert_eq!(cpu.bus.read_byte(0xFDFF), Some(0xCD));
+        if destination == 0xFE9F {
+            // First write succeeds in OAM at 0xFE9F.
+            // Second write fails in the unmapped region at 0xFEA0.
+            assert_eq!(cpu.bus.read_byte(0xFE9F), Some(0xCD));
         }
     }
 }
@@ -3773,7 +3773,7 @@ fn test_memory_transfer_invalid_addresses() {
 
     for opcode in [0xE0u8, 0xF0, 0xE2, 0xF2, 0xEA, 0xFA] {
         let targets = if matches!(opcode, 0xEA | 0xFA) {
-            [0x8000u16, 0xFF00, 0xFE00]
+            [0xFEA0u16, 0xFF00, 0xFEFF]
         } else {
             [0xFF00u16, 0xFF7F, 0xFF7E]
         };
@@ -3840,12 +3840,12 @@ fn test_memory_transfer_operand_fetch_failures() {
     use ux::u3;
 
     let cases = [
-        (0xE0u8, 0xFDFFu16),
-        (0xF0, 0xFDFF),
-        (0xEA, 0xFDFF),
-        (0xEA, 0xFDFE),
-        (0xFA, 0xFDFF),
-        (0xFA, 0xFDFE),
+        (0xE0u8, 0xFE9Fu16),
+        (0xF0, 0xFE9F),
+        (0xEA, 0xFE9F),
+        (0xEA, 0xFE9E),
+        (0xFA, 0xFE9F),
+        (0xFA, 0xFE9E),
     ];
 
     for (opcode, start_pc) in cases {
@@ -3861,10 +3861,10 @@ fn test_memory_transfer_operand_fetch_failures() {
 
         assert_eq!(cpu.bus.write_byte(start_pc, opcode), Some(()));
 
-        if start_pc == 0xFDFE {
-            // First address byte succeeds.
-            // Second address byte at 0xFE00 fails.
-            assert_eq!(cpu.bus.write_byte(0xFDFF, 0x34), Some(()));
+        if start_pc == 0xFE9E {
+            // First address byte succeeds in OAM.
+            // Second address byte at 0xFEA0 fails.
+            assert_eq!(cpu.bus.write_byte(0xFE9F, 0x34), Some(()));
         }
 
         let error = cpu.step().unwrap_err();
@@ -3875,7 +3875,7 @@ fn test_memory_transfer_operand_fetch_failures() {
             "opcode={opcode:#04X}, start_pc={start_pc:#06X}"
         );
 
-        assert_eq!(cpu.pc, 0xFE00);
+        assert_eq!(cpu.pc, 0xFEA0);
         assert_eq!(cpu.sp, 0xD000);
         assert_eq!(cpu.reg.get_reg(u3::new(0)), 0xA5);
         assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1234);
@@ -4095,17 +4095,53 @@ fn test_stop() {
 }
 
 #[test]
+fn test_instruction_fetch_from_vram_and_oam() {
+    for addr in [0x8000u16, 0x9FFF, 0xFE00, 0xFE9F] {
+        let mut cpu = Cpu::default();
+        cpu.pc = addr;
+
+        // NOP can now be fetched from both mapped regions.
+        assert_eq!(cpu.bus.write_byte(addr, 0x00), Some(()));
+        assert_eq!(cpu.step().unwrap(), 4, "address={addr:#06X}");
+        assert_eq!(cpu.pc, addr.wrapping_add(1));
+    }
+}
+
+#[test]
+fn test_ld_hl_reads_and_writes_vram_and_oam() {
+    use ux::u3;
+
+    for addr in [0x8000u16, 0x9FFF, 0xFE00, 0xFE9F] {
+        let mut cpu = Cpu::default();
+        cpu.pc = 0xC000;
+        cpu.reg.set_pair(u3::new(6), addr);
+        assert_eq!(cpu.bus.write_byte(addr, 0x42), Some(()));
+
+        // LD A,(HL): read from VRAM or OAM.
+        assert_eq!(cpu.bus.write_byte(0xC000, 0x7E), Some(()));
+        assert_eq!(cpu.step().unwrap(), 8);
+        assert_eq!(cpu.reg.get_reg(u3::new(0)), 0x42);
+
+        // LD (HL),A: write to the same location.
+        cpu.reg.set_reg(u3::new(0), 0x99);
+        assert_eq!(cpu.bus.write_byte(0xC001, 0x77), Some(()));
+        assert_eq!(cpu.step().unwrap(), 8);
+        assert_eq!(cpu.bus.read_byte(addr), Some(0x99));
+    }
+}
+
+#[test]
 fn test_stop_skips_padding_without_memory_read() {
     let mut cpu = Cpu::default();
-    cpu.pc = 0xFDFF;
+    cpu.pc = 0xFE9F;
 
-    // STOP opcode is at the last accessible address.
-    cpu.bus.write_byte(0xFDFF, 0x10).unwrap();
+    // STOP opcode is at the last OAM address.
+    cpu.bus.write_byte(0xFE9F, 0x10).unwrap();
 
-    // The padding byte at 0xFE00 is inaccessible,
+    // The padding byte at 0xFEA0 is unmapped,
     // but STOP must not attempt to read it.
     assert_eq!(cpu.step().unwrap(), 4);
 
-    assert_eq!(cpu.pc, 0xFE01);
+    assert_eq!(cpu.pc, 0xFEA1);
     assert!(cpu.stopped);
 }
