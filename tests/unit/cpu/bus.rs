@@ -285,6 +285,7 @@ fn bus_with_rom(rom: Vec<u8>) -> Bus {
         ppu: PixelProcessingUnit::default(),
         timer: TimerData::default(),
         dma: DirectMemoryAccess::default(),
+        joy: Joypad::default(),
     }
 }
 
@@ -740,4 +741,261 @@ fn test_lyc_comparison_updates_stat() {
     // Restore equality.
     assert_eq!(bus.write_byte(0xFF45, 0x00), Some(()));
     assert_eq!(bus.read_byte(0xFF41), Some(0xFC));
+}
+
+use super::Bus;
+use super::joy::Button;
+
+#[test]
+fn joypad_default_register() {
+    let bus = Bus::default();
+
+    assert_eq!(bus.read_byte(0xFF00), Some(0xFF));
+}
+
+#[test]
+fn joypad_select_directions() {
+    let mut bus = Bus::default();
+
+    assert_eq!(bus.write_byte(0xFF00, 0x20), Some(()));
+    assert_eq!(bus.read_byte(0xFF00), Some(0xEF));
+}
+
+#[test]
+fn joypad_select_buttons() {
+    let mut bus = Bus::default();
+
+    assert_eq!(bus.write_byte(0xFF00, 0x10), Some(()));
+    assert_eq!(bus.read_byte(0xFF00), Some(0xDF));
+}
+
+#[test]
+fn joypad_select_both_groups() {
+    let mut bus = Bus::default();
+
+    bus.write_byte(0xFF00, 0x00);
+
+    assert_eq!(bus.read_byte(0xFF00), Some(0xCF));
+}
+
+#[test]
+fn joypad_write_ignores_read_only_bits() {
+    let mut bus = Bus::default();
+
+    for value in 0u8..=255 {
+        bus.write_byte(0xFF00, value);
+
+        assert_eq!(bus.read_byte(0xFF00), Some(0xCF | (value & 0x30)));
+    }
+}
+
+#[test]
+fn joypad_press_updates_register() {
+    let mut bus = Bus::default();
+
+    bus.write_byte(0xFF00, 0x10);
+    bus.press_button(Button::A);
+
+    assert_eq!(bus.read_byte(0xFF00), Some(0xDE));
+}
+
+#[test]
+fn joypad_release_updates_register() {
+    let mut bus = Bus::default();
+
+    bus.write_byte(0xFF00, 0x10);
+    bus.press_button(Button::A);
+    bus.release_button(Button::A);
+
+    assert_eq!(bus.read_byte(0xFF00), Some(0xDF));
+}
+
+#[test]
+fn joypad_press_requests_interrupt() {
+    let mut bus = Bus::default();
+
+    bus.write_byte(0xFF0F, 0x00);
+    bus.write_byte(0xFF00, 0x10);
+    bus.press_button(Button::A);
+
+    assert_eq!(bus.read_byte(0xFF0F), Some(0x10));
+}
+
+#[test]
+fn joypad_interrupt_preserves_other_interrupts() {
+    let mut bus = Bus::default();
+
+    bus.write_byte(0xFF0F, 0x0F);
+    bus.write_byte(0xFF00, 0x10);
+    bus.press_button(Button::A);
+
+    assert_eq!(bus.read_byte(0xFF0F), Some(0x1F));
+}
+
+#[test]
+fn joypad_unselected_button_does_not_interrupt() {
+    let mut bus = Bus::default();
+
+    bus.write_byte(0xFF0F, 0x00);
+    bus.write_byte(0xFF00, 0x20);
+    bus.press_button(Button::A);
+
+    assert_eq!(bus.read_byte(0xFF00), Some(0xEF));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0x00));
+}
+
+#[test]
+fn joypad_press_without_selection_does_not_interrupt() {
+    let mut bus = Bus::default();
+
+    bus.write_byte(0xFF0F, 0x00);
+    bus.press_button(Button::A);
+
+    assert_eq!(bus.read_byte(0xFF00), Some(0xFF));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0x00));
+}
+
+#[test]
+fn joypad_selection_requests_interrupt() {
+    let mut bus = Bus::default();
+
+    bus.write_byte(0xFF0F, 0x00);
+    bus.press_button(Button::A);
+
+    assert_eq!(bus.read_byte(0xFF0F), Some(0x00));
+
+    bus.write_byte(0xFF00, 0x10);
+
+    assert_eq!(bus.read_byte(0xFF00), Some(0xDE));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0x10));
+}
+
+#[test]
+fn joypad_selection_interrupt_preserves_other_flags() {
+    let mut bus = Bus::default();
+
+    bus.write_byte(0xFF0F, 0x05);
+    bus.press_button(Button::Right);
+    bus.write_byte(0xFF00, 0x20);
+
+    assert_eq!(bus.read_byte(0xFF00), Some(0xEE));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0x15));
+}
+
+#[test]
+fn joypad_release_does_not_request_interrupt() {
+    let mut bus = Bus::default();
+
+    bus.write_byte(0xFF00, 0x10);
+    bus.press_button(Button::A);
+
+    bus.write_byte(0xFF0F, 0x00);
+    bus.release_button(Button::A);
+
+    assert_eq!(bus.read_byte(0xFF00), Some(0xDF));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0x00));
+}
+
+#[test]
+fn joypad_release_preserves_pending_interrupt() {
+    let mut bus = Bus::default();
+
+    bus.write_byte(0xFF0F, 0x00);
+    bus.write_byte(0xFF00, 0x10);
+    bus.press_button(Button::A);
+    bus.release_button(Button::A);
+
+    assert_eq!(bus.read_byte(0xFF0F), Some(0x10));
+}
+
+#[test]
+fn joypad_repeated_press_does_not_request_interrupt() {
+    let mut bus = Bus::default();
+
+    bus.write_byte(0xFF00, 0x10);
+    bus.press_button(Button::A);
+
+    bus.write_byte(0xFF0F, 0x00);
+    bus.press_button(Button::A);
+
+    assert_eq!(bus.read_byte(0xFF00), Some(0xDE));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0x00));
+}
+
+#[test]
+fn joypad_repress_requests_new_interrupt() {
+    let mut bus = Bus::default();
+
+    bus.write_byte(0xFF00, 0x10);
+    bus.press_button(Button::A);
+
+    bus.write_byte(0xFF0F, 0x00);
+    bus.release_button(Button::A);
+    bus.press_button(Button::A);
+
+    assert_eq!(bus.read_byte(0xFF0F), Some(0x10));
+}
+
+#[test]
+fn joypad_shared_line_does_not_request_second_interrupt() {
+    let mut bus = Bus::default();
+
+    bus.write_byte(0xFF00, 0x00);
+    bus.press_button(Button::Right);
+
+    bus.write_byte(0xFF0F, 0x00);
+    bus.press_button(Button::A);
+
+    assert_eq!(bus.read_byte(0xFF00), Some(0xCE));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0x00));
+
+    bus.release_button(Button::Right);
+
+    assert_eq!(bus.read_byte(0xFF00), Some(0xCE));
+
+    bus.release_button(Button::A);
+
+    assert_eq!(bus.read_byte(0xFF00), Some(0xCF));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0x00));
+}
+
+#[test]
+fn joypad_input_is_independent_of_dma() {
+    let mut bus = Bus::default();
+
+    bus.write_byte(0xFF0F, 0x00);
+    bus.write_byte(0xFF00, 0x10);
+
+    // Start OAM DMA.
+    bus.write_byte(0xFF46, 0xC0);
+
+    bus.press_button(Button::A);
+
+    assert_eq!(bus.read_byte(0xFF00), Some(0xDE));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0x10));
+
+    bus.release_button(Button::A);
+
+    assert_eq!(bus.read_byte(0xFF00), Some(0xDF));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0x10));
+}
+
+#[test]
+fn joypad_input_does_not_advance_hardware_cycles() {
+    let mut bus = Bus::default();
+
+    bus.write_byte(0xFF00, 0x10);
+
+    let div_before = bus.timer.div;
+    let tima_before = bus.timer.tima.0;
+    let ly_before = bus.ppu.ly;
+    let stat_before = bus.ppu.stat;
+
+    bus.press_button(Button::A);
+    bus.release_button(Button::A);
+
+    assert_eq!(bus.timer.div, div_before);
+    assert_eq!(bus.timer.tima.0, tima_before);
+    assert_eq!(bus.ppu.ly, ly_before);
+    assert_eq!(bus.ppu.stat, stat_before);
 }
