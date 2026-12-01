@@ -1,5 +1,5 @@
 use super::{
-    controller::{CLOCK_HZ, Controller},
+    controller::{CLOCK_HZ, Controller, SPEEDS, cycle_budget, speed_label},
     menu::Action,
     panels::DebuggerPanels,
     video,
@@ -14,6 +14,11 @@ pub struct App {
     texture: TextureHandle,
     last_update: Instant,
     cycle_credit: f64,
+    sample_start: Instant,
+    sample_cycles: u64,
+    sample_frames: u64,
+    measured_speed: f64,
+    measured_fps: f64,
     #[cfg(target_os = "macos")]
     native_menu: Option<super::menu::NativeMenu>,
 }
@@ -37,9 +42,21 @@ impl App {
             texture,
             last_update: Instant::now(),
             cycle_credit: 0.0,
+            sample_start: Instant::now(),
+            sample_cycles: 0,
+            sample_frames: 0,
+            measured_speed: 0.0,
+            measured_fps: 0.0,
             #[cfg(target_os = "macos")]
             native_menu,
         }
+    }
+    fn reset_measurement(&mut self) {
+        self.sample_start = Instant::now();
+        self.sample_cycles = self.core.cycles;
+        self.sample_frames = self.core.frames;
+        self.measured_speed = 0.0;
+        self.measured_fps = 0.0;
     }
     fn action(&mut self, action: Action, ctx: &egui::Context) {
         match action {
@@ -55,18 +72,46 @@ impl App {
                 }
                 self.last_update = Instant::now();
                 self.cycle_credit = 0.0;
+                self.reset_measurement();
             }
             Action::Close => {
+                let speed = self.core.speed;
                 self.core = Controller::default();
+                self.core.set_speed(speed);
                 self.cycle_credit = 0.0;
+                self.reset_measurement();
             }
-            Action::Run => self.core.run(),
-            Action::Pause => self.core.pause(),
-            Action::Step => self.core.step(),
-            Action::StepFrame => self.core.step_frame(),
+            Action::Run => {
+                if !self.core.running {
+                    self.last_update = Instant::now();
+                    self.cycle_credit = 0.0;
+                    self.reset_measurement();
+                }
+                self.core.run();
+            }
+            Action::Pause => {
+                self.core.pause();
+                self.cycle_credit = 0.0;
+                self.reset_measurement();
+            }
+            Action::Speed(speed) => {
+                self.core.set_speed(speed);
+                self.last_update = Instant::now();
+                self.cycle_credit = 0.0;
+                self.reset_measurement();
+            }
+            Action::Step => {
+                self.core.step();
+                self.reset_measurement();
+            }
+            Action::StepFrame => {
+                self.core.step_frame();
+                self.reset_measurement();
+            }
             Action::Reset => {
                 self.core.reset();
                 self.cycle_credit = 0.0;
+                self.reset_measurement();
             }
             Action::Debug => self.debugger_open = true,
             Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -105,15 +150,37 @@ impl eframe::App for App {
         {
             self.action(Action::Open, ctx);
         }
+        if self.fallback_menu() {
+            if let Some(action) = super::menu::execution_shortcut(ctx) {
+                self.action(action, ctx);
+            }
+        }
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_update).as_secs_f64().min(0.05);
         self.last_update = now;
         if self.core.running {
-            self.cycle_credit += elapsed * CLOCK_HZ;
+            self.cycle_credit += cycle_budget(elapsed, self.core.speed);
             let budget = self.cycle_credit.max(0.0) as u64;
             self.cycle_credit -= self.core.run_budget(budget) as f64;
         } else {
             self.cycle_credit = 0.0;
+        }
+        // Measure emulated cycles and completed frames against real elapsed time.
+        if !self.core.running {
+            self.reset_measurement();
+        } else {
+            let seconds = self.sample_start.elapsed().as_secs_f64();
+            // A longer sample at low speed makes completed-frame measurements useful.
+            let interval = if self.core.speed <= 0.01 { 5.0 } else { 1.0 };
+            if seconds >= interval {
+                self.measured_speed =
+                    self.core.cycles.saturating_sub(self.sample_cycles) as f64 / seconds / CLOCK_HZ;
+                self.measured_fps =
+                    self.core.frames.saturating_sub(self.sample_frames) as f64 / seconds;
+                self.sample_start = Instant::now();
+                self.sample_cycles = self.core.cycles;
+                self.sample_frames = self.core.frames;
+            }
         }
         if self.core.display_dirty {
             let image = video::framebuffer_image(&self.core.display_frame);
@@ -135,6 +202,17 @@ impl eframe::App for App {
                             self.action(action, ctx);
                         }
                     }
+                    ui.menu_button(format!("Speed {}", speed_label(self.core.speed)), |ui| {
+                        for speed in SPEEDS {
+                            if ui
+                                .selectable_label(self.core.speed == speed, speed_label(speed))
+                                .clicked()
+                            {
+                                self.action(Action::Speed(speed), ctx);
+                                ui.close_menu();
+                            }
+                        }
+                    });
                 });
             });
         }
@@ -174,10 +252,16 @@ impl eframe::App for App {
             let id = egui::ViewportId::from_hash_of("rustedgb-debugger");
             let mut close = false;
             let mut action = None;
+            let fallback_shortcuts = self.fallback_menu();
             ctx.show_viewport_immediate(id, egui::ViewportBuilder::default().with_title("rustedGB — Debugger").with_inner_size([1120.0,800.0]).with_min_inner_size([740.0,520.0]), |ctx, _class| {
                 if ctx.input(|i| i.viewport().close_requested()) { close = true; }
                 if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::D)) { /* already open */ }
-                action = self.panels.show(ctx, &mut self.core);
+                let shortcut = if fallback_shortcuts {
+                    super::menu::execution_shortcut(ctx)
+                } else {
+                    None
+                };
+                action = self.panels.show(ctx, &mut self.core, self.measured_speed, self.measured_fps).or(shortcut);
             });
             if close {
                 self.debugger_open = false;

@@ -8,10 +8,24 @@ use ux::u2;
 pub const CLOCK_HZ: f64 = 4_194_304.0;
 pub const FRAME_CYCLES: u64 = 70_224;
 
+pub const SPEEDS: [f64; 17] = [
+    0.01, 0.25, 0.50, 0.75, 1.00, 1.25, 1.50, 1.75, 2.00, 2.25, 2.50, 2.75, 3.00, 3.25, 3.50, 3.75,
+    4.00,
+];
+
+pub fn speed_label(speed: f64) -> String {
+    format!("{}x", speed)
+}
+
+pub fn cycle_budget(elapsed: f64, speed: f64) -> f64 {
+    elapsed * CLOCK_HZ * speed
+}
+
 pub struct Controller {
     pub cpu: Cpu,
     pub rom: Option<PathBuf>,
     pub running: bool,
+    pub speed: f64,
     pub cycles: u64,
     pub steps: u64,
     pub frames: u64,
@@ -28,6 +42,7 @@ impl Default for Controller {
             cpu: Cpu::default(),
             rom: None,
             running: false,
+            speed: 1.0,
             cycles: 0,
             steps: 0,
             frames: 0,
@@ -65,6 +80,11 @@ impl Controller {
                 self.message = format!("ROM load failed: {e}");
                 false
             }
+        }
+    }
+    pub fn set_speed(&mut self, speed: f64) {
+        if SPEEDS.contains(&speed) {
+            self.speed = speed;
         }
     }
     pub fn reset(&mut self) {
@@ -188,6 +208,43 @@ mod tests {
         ));
         assert!(core.load(path), "{}", core.message);
         core
+    }
+
+    #[test]
+    fn frontend_speed_slider_values() {
+        assert_eq!(SPEEDS[0], 0.01);
+        let mut core = Controller::default();
+        for (index, speed) in SPEEDS.into_iter().enumerate() {
+            if index > 0 {
+                assert_eq!(speed, index as f64 * 0.25);
+            }
+            core.set_speed(speed);
+            assert_eq!(core.speed, speed);
+        }
+        core.set_speed(0.10);
+        assert_eq!(core.speed, 4.0);
+    }
+
+    #[test]
+    fn frontend_speed_budget_scales_cycles() {
+        for speed in SPEEDS {
+            assert_eq!(cycle_budget(0.25, speed), CLOCK_HZ * 0.25 * speed);
+        }
+        assert_eq!(cycle_budget(1.0, 1.0), CLOCK_HZ);
+    }
+
+    #[test]
+    fn frontend_speed_selection_and_reset() {
+        let mut core = demo();
+        assert_eq!(core.speed, 1.0);
+        core.set_speed(0.25);
+        core.set_speed(f64::NAN);
+        core.set_speed(0.0);
+        assert_eq!(core.speed, 0.25);
+        core.step();
+        assert_eq!(core.cycles, 16);
+        core.reset();
+        assert_eq!(core.speed, 0.25);
     }
 
     #[test]
