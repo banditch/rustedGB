@@ -2320,3 +2320,128 @@ fn obj_height_change_between_modes() {
     // The previously selected OBJ no longer intersects LY.
     assert_eq!(ppu.framebuffer[12], [u2::new(2); SCREEN_WIDTH]);
 }
+
+#[test]
+fn framebuffer_getter() {
+    let mut ppu = PixelProcessingUnit::default();
+
+    ppu.framebuffer[0][0] = u2::new(1);
+    ppu.framebuffer[143][159] = u2::new(3);
+
+    let framebuffer = ppu.get_framebuffer();
+
+    assert_eq!(framebuffer.len(), SCREEN_HEIGHT);
+    assert_eq!(framebuffer[0].len(), SCREEN_WIDTH);
+
+    assert_eq!(framebuffer[0][0], u2::new(1));
+    assert_eq!(framebuffer[143][159], u2::new(3));
+
+    // The getter must return the original framebuffer.
+    assert!(std::ptr::eq(framebuffer, &ppu.framebuffer));
+}
+
+#[test]
+fn frame_ready_default_state() {
+    let mut ppu = PixelProcessingUnit::default();
+
+    assert!(!ppu.take_frame_ready());
+}
+
+#[test]
+fn frame_ready_on_vblank_entry() {
+    let mut ppu = PixelProcessingUnit::default();
+    ppu.set_lcdc(0x91);
+
+    // Advance to one T-cycle before VBlank.
+    ppu.tick(456 * 72);
+    ppu.tick(456 * 72 - 1);
+
+    assert_eq!(ppu.ly, 143);
+    assert_eq!(ppu.t, 455);
+    assert!(!ppu.take_frame_ready());
+
+    let irq = ppu.tick(1);
+
+    assert_eq!(ppu.ly, 144);
+    assert_eq!(ppu.t, 0);
+    assert_eq!(irq & 0x01, 0x01);
+    assert!(ppu.take_frame_ready());
+}
+
+#[test]
+fn frame_ready_consumed_once() {
+    let mut ppu = PixelProcessingUnit::default();
+    ppu.set_lcdc(0x91);
+
+    ppu.tick(456 * 72);
+    ppu.tick(456 * 72);
+    assert!(ppu.take_frame_ready());
+    assert!(!ppu.take_frame_ready());
+    assert!(!ppu.take_frame_ready());
+}
+
+#[test]
+fn frame_ready_next_frame() {
+    let mut ppu = PixelProcessingUnit::default();
+    ppu.set_lcdc(0x91);
+
+    ppu.tick(456 * 72);
+    ppu.tick(456 * 72);
+    assert!(ppu.take_frame_ready());
+
+    // Complete VBlank.
+    ppu.tick(456 * 10);
+
+    assert_eq!(ppu.ly, 0);
+    assert!(!ppu.take_frame_ready());
+
+    // Render the next frame.
+    ppu.tick(456 * 72);
+    ppu.tick(456 * 72);
+    assert_eq!(ppu.ly, 144);
+    assert!(ppu.take_frame_ready());
+}
+
+#[test]
+fn frame_ready_persists_until_consumed() {
+    let mut ppu = PixelProcessingUnit::default();
+    ppu.set_lcdc(0x91);
+
+    ppu.tick(456 * 72);
+    ppu.tick(456 * 72);
+    // Leave VBlank without consuming the signal.
+    ppu.tick(456 * 10);
+
+    assert_eq!(ppu.ly, 0);
+    assert!(ppu.take_frame_ready());
+    assert!(!ppu.take_frame_ready());
+}
+
+#[test]
+fn frame_ready_reset_on_lcd_toggle() {
+    let mut ppu = PixelProcessingUnit::default();
+    ppu.set_lcdc(0x91);
+
+    ppu.tick(456 * 72);
+    ppu.tick(456 * 72);
+    assert!(ppu.ready);
+
+    // Disable LCD.
+    ppu.set_lcdc(0x11);
+
+    assert!(!ppu.take_frame_ready());
+
+    // LCD disabled must not generate new frames.
+    ppu.tick(u16::MAX);
+
+    assert!(!ppu.take_frame_ready());
+
+    // Enable LCD again.
+    ppu.set_lcdc(0x91);
+
+    assert!(!ppu.take_frame_ready());
+
+    ppu.tick(456 * 72);
+    ppu.tick(456 * 72);
+    assert!(ppu.take_frame_ready());
+}

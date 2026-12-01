@@ -1,7 +1,7 @@
 use ux::u2;
 
-const SCREEN_WIDTH: usize = 160;
-const SCREEN_HEIGHT: usize = 144;
+pub const SCREEN_WIDTH: usize = 160;
+pub const SCREEN_HEIGHT: usize = 144;
 
 #[derive(Debug, Default, Clone, Copy)]
 struct Object {
@@ -39,6 +39,8 @@ pub struct PixelProcessingUnit {
     framebuffer: [[u2; SCREEN_WIDTH]; SCREEN_HEIGHT],
 
     bg_color_indices: [u2; SCREEN_WIDTH],
+
+    ready: bool,
 }
 
 impl Default for PixelProcessingUnit {
@@ -63,6 +65,7 @@ impl Default for PixelProcessingUnit {
             objects: ([Object::default(); 10], 0x0),
             framebuffer: [[u2::new(0); SCREEN_WIDTH]; SCREEN_HEIGHT],
             bg_color_indices: [u2::new(0); SCREEN_WIDTH],
+            ready: false,
         }
     }
 }
@@ -85,6 +88,7 @@ impl PixelProcessingUnit {
             self.t = 0;
             self.ly = 0;
             self.objects.1 = 0;
+            self.ready = false;
             if new {
                 self.stat = (self.stat & 0xFC) | 0x2;
                 self.update_stat();
@@ -194,6 +198,7 @@ impl PixelProcessingUnit {
                 self.update_stat();
                 if self.ly == 144 {
                     res |= 0x01;
+                    self.ready = true;
                 }
             }
         }
@@ -251,6 +256,16 @@ impl PixelProcessingUnit {
         } else {
             0x9C00
         };
+    }
+
+    pub fn get_framebuffer(&self) -> &[[u2; SCREEN_WIDTH]; SCREEN_HEIGHT] {
+        return &self.framebuffer;
+    }
+
+    pub fn take_frame_ready(&mut self) -> bool {
+        let res = self.ready;
+        self.ready = false;
+        res
     }
 }
 
