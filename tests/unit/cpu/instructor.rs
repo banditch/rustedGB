@@ -3773,9 +3773,9 @@ fn test_memory_transfer_invalid_addresses() {
 
     for opcode in [0xE0u8, 0xF0, 0xE2, 0xF2, 0xEA, 0xFA] {
         let targets = if matches!(opcode, 0xEA | 0xFA) {
-            [0xFEA0u16, 0xFF00, 0xFEFF]
+            [0xFEA0u16, 0xFF03, 0xFEFF]
         } else {
-            [0xFF00u16, 0xFF7F, 0xFF7E]
+            [0xFF03u16, 0xFF7F, 0xFF7E]
         };
 
         for address in targets {

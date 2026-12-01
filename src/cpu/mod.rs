@@ -47,6 +47,13 @@ impl Cpu {
     }
 
     fn step(&mut self) -> Result<u8, Error> {
+        if self.stopped {
+            if self.bus.read_byte(0xFF00).unwrap() & 0xF == 0xF {
+                return Ok(0x0);
+            } else {
+                self.stopped = false;
+            }
+        }
         let ie = self.ime.1;
         self.t = (0x0, 0x0);
         if self.handle()? {
@@ -76,6 +83,11 @@ impl Cpu {
         }
         let t = self.t.0;
         self.tick_components(t - self.t.1);
+
+        if self.stopped {
+            self.bus.write_byte(0xFF04, 0x00);
+        }
+
         Ok(t)
     }
 
@@ -147,8 +159,12 @@ mod cpu;
 
 #[cfg(test)]
 #[path = "../../tests/unit/cpu/cpu_timing.rs"]
-mod timing_tests;
+mod timing;
 
 #[cfg(test)]
 #[path = "../../tests/unit/cpu/cpu_ppu.rs"]
-mod ppu_tests;
+mod ppu;
+
+#[cfg(test)]
+#[path = "../../tests/unit/cpu/stop.rs"]
+mod stop;

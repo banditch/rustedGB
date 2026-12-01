@@ -1,9 +1,15 @@
 use crate::{
-    bus::{dma::DirectMemoryAccess, ppu::PixelProcessingUnit, timer::TimerData},
+    bus::{
+        dma::DirectMemoryAccess,
+        joy::{Button, Joypad},
+        ppu::PixelProcessingUnit,
+        timer::TimerData,
+    },
     cartridge::Cartridge,
 };
 
 pub mod dma;
+pub mod joy;
 mod ppu;
 mod timer;
 
@@ -30,6 +36,7 @@ pub struct Bus {
     pub ppu: PixelProcessingUnit,
     pub timer: TimerData,
     pub dma: DirectMemoryAccess,
+    joy: Joypad,
 }
 
 impl Default for Bus {
@@ -43,6 +50,7 @@ impl Default for Bus {
             ppu: PixelProcessingUnit::default(),
             timer: TimerData::default(),
             dma: DirectMemoryAccess::default(),
+            joy: Joypad::default(),
         }
     }
 }
@@ -58,6 +66,7 @@ impl Bus {
             (0xFE00, 0xFE9F) => Some(self.ppu.oam[(addr - 0xFE00) as usize]), // OAM,
             (0xFEA0, 0xFEFF) => None,                     // UNUSABLE,
             (0xFF00, 0xFF7F) => match addr {
+                0xFF00 => Some(self.joy.read()),
                 0xFF04 => Some((self.timer.div >> 8) as u8),
                 0xFF05 => Some(self.timer.tima.0),
                 0xFF06 => Some(self.timer.tma),
@@ -93,6 +102,9 @@ impl Bus {
             (0xFE00, 0xFE9F) => Some(self.ppu.oam[(addr - 0xFE00) as usize] = byte), // OAM,
             (0xFEA0, 0xFEFF) => None, // UNUSABLE,
             (0xFF00, 0xFF7F) => match addr {
+                0xFF00 => Some(if self.joy.write(byte) {
+                    self.ifreg |= 0x10
+                }),
                 0xFF04..=0xFF07 => Some(self.timer.write(addr, byte)),
                 0xFF0F => Some(self.ifreg = byte),
                 0xFF40 => Some(if self.ppu.set_lcdc(byte) {
@@ -125,6 +137,16 @@ impl Bus {
             (0xFFFF, 0xFFFF) => Some(self.iereg = byte), // INTERRUPT ENABLE,
             _ => None,
         }
+    }
+
+    pub fn press_button(&mut self, button: Button) {
+        if self.joy.press(button) {
+            self.ifreg |= 0x10
+        }
+    }
+
+    pub fn release_button(&mut self, button: Button) {
+        self.joy.release(button)
     }
 }
 
