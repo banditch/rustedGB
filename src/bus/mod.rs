@@ -9,7 +9,7 @@ use crate::{
 };
 
 pub mod dma;
-mod joy;
+pub mod joy;
 mod ppu;
 mod timer;
 
@@ -139,13 +139,13 @@ impl Bus {
         }
     }
 
-    fn press_button(&mut self, button: Button) {
+    pub fn press_button(&mut self, button: Button) {
         if self.joy.press(button) {
             self.ifreg |= 0x10
         }
     }
 
-    fn release_button(&mut self, button: Button) {
+    pub fn release_button(&mut self, button: Button) {
         self.joy.release(button)
     }
 }

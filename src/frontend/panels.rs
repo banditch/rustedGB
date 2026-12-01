@@ -1,10 +1,13 @@
 use super::{
-    controller::{Controller, SPEEDS, speed_label},
+    controller::{
+        Controller, InputConfig, JOYPAD_BUTTONS, SPEEDS, button_name, button_short_name, key_label,
+        speed_label,
+    },
     disassembler,
     menu::Action,
     video,
 };
-use crate::bus::Bus;
+use crate::bus::{Bus, joy::Button};
 use eframe::egui::{
     self, Color32, ColorImage, Context, RichText, TextureHandle, TextureOptions, Ui,
 };
@@ -33,9 +36,12 @@ pub struct DebuggerPanels {
     disassembly_input: String,
     manual_disassembly: bool,
     texture: Option<TextureHandle>,
+    graphics_cache: Option<(Tab, usize, bool, u8, Box<[u8; 8192]>)>,
     tile_selected: usize,
     show_tile_grid: bool,
     graphics_zoom: f32,
+    selected_memory: Option<u16>,
+    last_disassembly_pc: Option<u16>,
 }
 fn hex_input(text: &str) -> Option<u16> {
     let t = text.trim();
@@ -78,6 +84,7 @@ impl DebuggerPanels {
                     ("Run · ⌘5", Action::Run),
                     ("Pause · ⌘6", Action::Pause),
                     ("Reset · ⌘9", Action::Reset),
+                    ("Joypad · ⌘J", Action::Input),
                 ] {
                     if ui.button(title).clicked() {
                         action = Some(cmd);
@@ -85,12 +92,16 @@ impl DebuggerPanels {
                 }
                 ui.separator();
                 ui.colored_label(
-                    if core.running {
+                    if core.running && core.cpu.frontend_status().2 {
+                        Color32::from_rgb(185, 125, 25)
+                    } else if core.running {
                         Color32::from_rgb(35, 145, 76)
                     } else {
                         Color32::from_rgb(190, 55, 50)
                     },
-                    if core.running {
+                    if core.running && core.cpu.frontend_status().2 {
+                        "● STOPPED"
+                    } else if core.running {
                         "● RUNNING"
                     } else {
                         "● PAUSED"
@@ -116,7 +127,7 @@ impl DebuggerPanels {
                 }
             });
             ui.separator();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Speed");
                 // The first detent is 0.01x; all others are quarter-speed steps.
                 let mut index = SPEEDS
@@ -170,14 +181,23 @@ impl DebuggerPanels {
             .default_height(290.0)
             .min_height(190.0)
             .show(ctx, |ui| {
+                // Keep the disassembly wide; use the other half for separate CPU and breakpoint panels.
                 ui.columns(2, |cols| {
                     self.disassembly(&mut cols[0], core);
+                    let right = &mut cols[1];
                     egui::ScrollArea::vertical()
                         .id_salt("processor_scroll")
-                        .show(&mut cols[1], |ui| {
-                            self.processor(ui, core);
-                            ui.separator();
-                            self.breakpoints(ui, core);
+                        .show(right, |ui| {
+                            if ui.available_width() >= 540.0 {
+                                ui.columns(2, |cols| {
+                                    self.processor(&mut cols[0], core);
+                                    self.breakpoints(&mut cols[1], core);
+                                });
+                            } else {
+                                self.processor(ui, core);
+                                ui.separator();
+                                self.breakpoints(ui, core);
+                            }
                         });
                 });
             });
@@ -213,6 +233,7 @@ impl DebuggerPanels {
         ui.horizontal(|ui| {
             if ui.button("Follow PC").clicked() {
                 self.manual_disassembly = false;
+                self.last_disassembly_pc = None;
             }
             ui.add(
                 egui::TextEdit::singleline(&mut self.disassembly_input)
@@ -232,86 +253,99 @@ impl DebuggerPanels {
         } else {
             pc
         };
-        egui::ScrollArea::vertical()
-            .id_salt("disassembly_scroll")
-            .show(ui, |ui| {
-                egui::Grid::new("disassembly_grid")
-                    .striped(true)
-                    .spacing([10.0, 3.0])
-                    .show(ui, |ui| {
-                        for name in ["BP", "ADDR", "BYTES", "INSTRUCTION"] {
-                            ui.strong(name);
-                        }
-                        ui.end_row();
-                        for _ in 0..96 {
-                            let bus = core.cpu.frontend_bus();
-                            let op = bus.read_byte(addr);
-                            let b = bus.read_byte(addr.wrapping_add(1));
-                            let c = bus.read_byte(addr.wrapping_add(2));
-                            let (len, mut text) = op
-                                .map(|op| {
-                                    disassembler::decode(op, b.unwrap_or(0), c.unwrap_or(0), addr)
-                                })
-                                .unwrap_or((1, "-- unmapped --".into()));
-                            if (len >= 2 && b.is_none()) || (len >= 3 && c.is_none()) {
-                                text = "<unmapped operand>".into();
-                            }
-                            let bytes = (0..len)
-                                .map(|i| hex_byte(bus, addr.wrapping_add(i)))
-                                .collect::<Vec<_>>()
-                                .join(" ");
-                            let has = core.breakpoints.contains(&addr);
-                            if ui.small_button(if has { "●" } else { "·" }).clicked() {
-                                if has {
-                                    core.breakpoints.remove(&addr);
-                                } else {
-                                    core.breakpoints.insert(addr);
-                                }
-                            }
-                            ui.label(
-                                RichText::new(format!("{addr:04X}"))
-                                    .background_color(if addr == pc {
-                                        ui.visuals().selection.bg_fill
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    })
-                                    .monospace()
-                                    .strong()
-                                    .color(if addr == pc {
-                                        ui.visuals().selection.stroke.color
-                                    } else {
-                                        ui.visuals().text_color()
-                                    }),
-                            );
-                            ui.label(
-                                RichText::new(format!("{bytes:<8}"))
-                                    .monospace()
-                                    .background_color(if addr == pc {
-                                        ui.visuals().selection.bg_fill
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    }),
-                            );
-                            ui.label(
-                                RichText::new(format!("{text:<24}"))
-                                    .monospace()
-                                    .background_color(if addr == pc {
-                                        ui.visuals().selection.bg_fill
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    })
-                                    .strong()
-                                    .color(if addr == pc {
-                                        ui.visuals().selection.stroke.color
-                                    } else {
-                                        ui.visuals().text_color()
-                                    }),
-                            );
-                            ui.end_row();
-                            addr = addr.wrapping_add(len);
-                        }
-                    });
-            });
+        let follow_changed = !self.manual_disassembly && self.last_disassembly_pc != Some(pc);
+        self.last_disassembly_pc = Some(pc);
+        let mut scroll = egui::ScrollArea::vertical().id_salt("disassembly_scroll");
+        if follow_changed {
+            scroll = scroll.vertical_scroll_offset(0.0);
+        }
+        scroll.show(ui, |ui| {
+            let width = ui.available_width().max(1.0);
+            let font = egui::FontId::monospace(12.0);
+            let accent = if ui.visuals().dark_mode {
+                Color32::from_rgb(96, 220, 155)
+            } else {
+                Color32::from_rgb(15, 112, 78)
+            };
+            let (header_rect, _) =
+                ui.allocate_exact_size(egui::vec2(width, 20.0), egui::Sense::hover());
+            let header = header_rect.center().y;
+            let left = header_rect.left();
+            for (x, label) in [
+                (7., "BP"),
+                (42., "ADDR"),
+                (100., "BYTES"),
+                (180., "INSTRUCTION"),
+            ] {
+                ui.painter().text(
+                    egui::pos2(left + x, header),
+                    egui::Align2::LEFT_CENTER,
+                    label,
+                    font.clone(),
+                    ui.visuals().widgets.noninteractive.fg_stroke.color,
+                );
+            }
+            for row in 0..96 {
+                let bus = core.cpu.frontend_bus();
+                let op = bus.read_byte(addr);
+                let b = bus.read_byte(addr.wrapping_add(1));
+                let c = bus.read_byte(addr.wrapping_add(2));
+                let (len, mut text) = op
+                    .map(|op| disassembler::decode(op, b.unwrap_or(0), c.unwrap_or(0), addr))
+                    .unwrap_or((1, "-- unmapped --".into()));
+                if (len >= 2 && b.is_none()) || (len >= 3 && c.is_none()) {
+                    text = "<unmapped operand>".into();
+                }
+                let bytes = (0..len)
+                    .map(|i| hex_byte(bus, addr.wrapping_add(i)))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let current = core.rom.is_some() && addr == pc;
+                let has = core.breakpoints.contains(&addr);
+                let (r, response) =
+                    ui.allocate_exact_size(egui::vec2(width, 19.0), egui::Sense::click());
+                let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+                if current {
+                    painter.rect_filled(r, 3.0, Color32::from_rgba_unmultiplied(38, 155, 110, 35));
+                    painter.rect_filled(
+                        egui::Rect::from_min_size(r.min, egui::vec2(3.0, r.height())),
+                        1.0,
+                        accent,
+                    );
+                } else if response.hovered() || row % 2 == 0 {
+                    painter.rect_filled(r, 2.0, ui.visuals().faint_bg_color);
+                }
+                let dot = egui::pos2(r.left() + 16.0, r.center().y);
+                if has {
+                    painter.circle_filled(dot, 5.0, Color32::from_rgb(207, 70, 70));
+                } else {
+                    painter.circle_stroke(
+                        dot,
+                        3.0,
+                        egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.fg_stroke.color),
+                    );
+                }
+                let fg = ui.visuals().text_color();
+                for (x, label) in [(42., format!("{addr:04X}")), (100., bytes), (180., text)] {
+                    painter.text(
+                        egui::pos2(r.left() + x, r.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        label,
+                        font.clone(),
+                        if current { accent } else { fg },
+                    );
+                }
+                if response.clicked() {
+                    if has {
+                        core.breakpoints.remove(&addr);
+                    } else {
+                        core.breakpoints.insert(addr);
+                    }
+                }
+                response.on_hover_text("Click row to toggle breakpoint");
+                addr = addr.wrapping_add(len);
+            }
+        });
     }
     fn processor(&self, ui: &mut Ui, core: &Controller) {
         ui.heading(RichText::new("PROCESSOR — SM83").monospace());
@@ -389,9 +423,11 @@ impl DebuggerPanels {
             }
             if ui.button("PC").clicked() {
                 self.memory_address = core.cpu.frontend_pc() & 0xFFF0;
+                self.selected_memory = Some(core.cpu.frontend_pc());
             }
             if ui.button("SP").clicked() {
                 self.memory_address = core.cpu.frontend_sp() & 0xFFF0;
+                self.selected_memory = Some(core.cpu.frontend_sp());
             }
             ui.add(
                 egui::TextEdit::singleline(&mut self.memory_input)
@@ -401,6 +437,7 @@ impl DebuggerPanels {
             if ui.button("Go").clicked() {
                 if let Some(a) = hex_input(&self.memory_input) {
                     self.memory_address = a & 0xFFF0;
+                    self.selected_memory = Some(a);
                 }
             }
             for (name, a) in [
@@ -412,18 +449,56 @@ impl DebuggerPanels {
             ] {
                 if ui.small_button(name).clicked() {
                     self.memory_address = a;
+                    self.selected_memory = Some(a);
                 }
             }
         });
-        ui.weak("Read-only bus view; -- means unmapped. No CPU timing or access restrictions.");
+        ui.weak("Click any byte · Blue: PC · Green: SP · Purple: both · Outline: selected");
         let bus = core.cpu.frontend_bus();
         let start = self.memory_address.min(0xFF00);
+        let pc = core.cpu.frontend_pc();
+        let sp = core.cpu.frontend_sp();
+        let selected = self.selected_memory.or(Some(pc));
+        if let Some(addr) = selected {
+            let value = bus.read_byte(addr);
+            let ascii = value
+                .filter(|b| (32..=126).contains(b))
+                .map(char::from)
+                .unwrap_or('.');
+            ui.horizontal_wrapped(|ui| {
+                mono(ui, format!("Selected ${addr:04X}"));
+                mono(
+                    ui,
+                    format!(
+                        "HEX {}",
+                        value
+                            .map(|v| format!("{v:02X}"))
+                            .unwrap_or_else(|| "--".into())
+                    ),
+                );
+                mono(
+                    ui,
+                    format!(
+                        "DEC {}",
+                        value.map(|v| v.to_string()).unwrap_or_else(|| "--".into())
+                    ),
+                );
+                mono(ui, format!("ASCII {ascii}"));
+                if addr == pc {
+                    ui.colored_label(Color32::from_rgb(70, 140, 220), "PC");
+                }
+                if addr == sp {
+                    ui.colored_label(Color32::from_rgb(70, 165, 105), "SP");
+                }
+            });
+        }
+        let cell_width = ((ui.available_width() - 230.0) / 16.0 - 6.0).clamp(23.0, 55.0);
         egui::ScrollArea::both()
             .id_salt("memory_scroll")
             .show(ui, |ui| {
                 egui::Grid::new("memory_grid")
                     .striped(true)
-                    .spacing([8.0, 4.0])
+                    .spacing([6.0, 4.0])
                     .show(ui, |ui| {
                         ui.strong("ADDR");
                         for i in 0..16 {
@@ -433,20 +508,48 @@ impl DebuggerPanels {
                         ui.end_row();
                         for row in 0..16u16 {
                             let base = start + row * 16;
-                            mono(ui, format!("{base:04X}"));
+                            ui.horizontal(|ui| {
+                                mono(ui, format!("{base:04X}"));
+                                if pc & 0xFFF0 == base {
+                                    ui.label(RichText::new("PC").small());
+                                }
+                                if sp & 0xFFF0 == base {
+                                    ui.label(RichText::new("SP").small());
+                                }
+                            });
                             let mut ascii = String::new();
                             for i in 0..16 {
                                 let a = base + i;
                                 let value = bus.read_byte(a);
                                 let label = hex_byte(bus, a);
-                                if a == core.cpu.frontend_pc() {
-                                    ui.label(
-                                        RichText::new(label)
-                                            .monospace()
-                                            .background_color(ui.visuals().selection.bg_fill),
-                                    );
-                                } else {
-                                    mono(ui, label);
+                                let is_selected = selected == Some(a);
+                                let is_pc = a == pc;
+                                let is_sp = a == sp;
+                                let mut fill = Color32::TRANSPARENT;
+                                if is_pc {
+                                    fill = Color32::from_rgb(185, 215, 255);
+                                }
+                                if is_sp {
+                                    fill = Color32::from_rgb(205, 235, 205);
+                                }
+                                if is_pc && is_sp {
+                                    fill = Color32::from_rgb(211, 199, 245);
+                                }
+                                let mut label = RichText::new(label).monospace();
+                                if is_pc || is_sp {
+                                    label = label.color(Color32::from_rgb(25, 38, 50)).strong();
+                                }
+                                let button = egui::Button::new(label)
+                                    .stroke(if is_selected {
+                                        egui::Stroke::new(1.5, ui.visuals().selection.stroke.color)
+                                    } else {
+                                        egui::Stroke::NONE
+                                    })
+                                    .fill(fill)
+                                    .frame(true)
+                                    .min_size(egui::vec2(cell_width, 18.0));
+                                if ui.add(button).clicked() {
+                                    self.selected_memory = Some(a);
                                 }
                                 ascii.push(
                                     value
@@ -464,18 +567,46 @@ impl DebuggerPanels {
     fn stack(&self, ui: &mut Ui, core: &Controller) {
         let sp = core.cpu.frontend_sp();
         let bus = core.cpu.frontend_bus();
-        ui.weak("Words from SP (little endian); not a reconstructed call stack.");
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("STACK");
+            mono(ui, format!("SP ${sp:04X}"));
+            ui.weak("Raw memory near SP · not a reconstructed call stack");
+        });
+        ui.separator();
         egui::ScrollArea::vertical().show(ui, |ui| {
-            egui::Grid::new("stack_grid").striped(true).show(ui, |ui| {
-                for i in 0..32u16 {
-                    let a = sp.wrapping_add(i * 2);
-                    let word = match (bus.read_byte(a), bus.read_byte(a.wrapping_add(1))) {
-                        (Some(lo), Some(hi)) => format!("{:04X}", u16::from_le_bytes([lo, hi])),
-                        _ => "----".into(),
-                    };
-                    field(ui, &format!("{a:04X}"), word);
+            // Include the area below SP for inspecting previous stack writes.
+            // Do not wrap past either end of the address space.
+            let start = sp.saturating_sub(32);
+            let end = (sp as u32 + 96).min(0x10000);
+            let count = ((end - start as u32) / 2) as usize;
+            let columns = ((ui.available_width() / 175.0) as usize).clamp(1, 4);
+            ui.columns(columns, |cols| {
+                let rows = count.div_ceil(columns).max(1);
+                for (col, ui) in cols.iter_mut().enumerate() {
+                    egui::Grid::new(("stack_grid", col)).striped(true).spacing([12.0, 5.0]).show(ui, |ui| {
+                        ui.strong("ADDR"); ui.strong("WORD"); ui.strong("SP ±"); ui.end_row();
+                        for i in col*rows..((col+1)*rows).min(count) {
+                            let a = start + (i*2) as u16;
+                            let word = match (bus.read_byte(a), bus.read_byte(a+1)) {
+                                (Some(lo), Some(hi)) => format!("{:04X}", u16::from_le_bytes([lo,hi])),
+                                _ => "----".into(),
+                            };
+                            let delta = a as i32 - sp as i32;
+                            if a == sp {
+                                let accent = Color32::from_rgb(35,145,90);
+                                ui.label(RichText::new(format!("{a:04X}")).monospace().strong().color(accent));
+                                ui.label(RichText::new(word).monospace().strong().color(accent));
+                                ui.label(RichText::new("SP").monospace().strong().color(accent));
+                            } else {
+                                mono(ui, format!("{a:04X}")); mono(ui, word); mono(ui, format!("{delta:+}"));
+                            }
+                            ui.end_row();
+                        }
+                    });
                 }
             });
+            ui.separator();
+            ui.weak("Negative offsets are below SP, not active stack entries. Address $FFFF is IE, not RAM.");
         });
     }
     fn ppu(&self, ui: &mut Ui, core: &Controller) {
@@ -554,21 +685,17 @@ impl DebuggerPanels {
                 ui.weak("Fit");
             }
         });
-        let image = if tiles {
-            tile_image(&p.vram)
-        } else {
-            map_image(&p.vram, map, unsigned, p.bgp)
-        };
-        let dims = egui::vec2(image.size[0] as f32, image.size[1] as f32);
-        if let Some(tex) = self.texture.as_mut() {
-            tex.set(image, TextureOptions::NEAREST);
-        } else {
-            self.texture = Some(ui.ctx().load_texture(
-                "debug_vram",
-                image,
-                TextureOptions::NEAREST,
-            ));
+        let stale = self.graphics_cache.as_ref().is_none_or(|(tab, address, mode, palette, vram)| {
+            *tab != self.tab || (!tiles && (*address != map || *mode != unsigned || *palette != p.bgp))
+                || vram.as_ref() != &p.vram
+        });
+        if stale || self.texture.is_none() {
+            let image = if tiles { tile_image(&p.vram) } else { map_image(&p.vram, map, unsigned, p.bgp) };
+            if let Some(tex) = self.texture.as_mut() { tex.set(image, TextureOptions::NEAREST); }
+            else { self.texture = Some(ui.ctx().load_texture("debug_vram", image, TextureOptions::NEAREST)); }
+            self.graphics_cache = Some((self.tab, map, unsigned, p.bgp, Box::new(p.vram)));
         }
+        let dims = if tiles { egui::vec2(128.0, 192.0) } else { egui::vec2(256.0, 256.0) };
         let Some(tex) = &self.texture else {
             return;
         };
@@ -762,6 +889,138 @@ impl DebuggerPanels {
         });
     }
 }
+
+pub fn joypad_window(ctx: &Context, input: &mut InputConfig, core: &Controller) {
+    egui::CentralPanel::default().show(ctx, |ui| {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.heading("JOYPAD");
+                if ui.button("Reset keys").clicked() {
+                    input.reset_defaults();
+                }
+            });
+            ui.weak("Play in this window or the game window. Click a key to rebind.");
+            let width = ui.available_width().max(1.0);
+            let scale = (width / 400.0).min(1.4);
+            let size = egui::vec2(width, 188.0 * scale);
+            let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+            let origin = r.center() - egui::vec2(200.0, 94.0) * scale;
+            let pos = |x: f32, y: f32| origin + egui::vec2(x, y) * scale;
+            painter.rect_filled(r.shrink(2.0), 16.0, Color32::from_rgb(35, 40, 48));
+            for (button, x, y, w, h) in [
+                (Button::Up, 76., 24., 42., 42.),
+                (Button::Left, 34., 66., 42., 42.),
+                (Button::Right, 118., 66., 42., 42.),
+                (Button::Down, 76., 108., 42., 42.),
+                (Button::B, 232., 77., 50., 50.),
+                (Button::A, 304., 47., 50., 50.),
+                (Button::Select, 193., 145., 72., 22.),
+                (Button::Start, 282., 145., 72., 22.),
+            ] {
+                let rect = egui::Rect::from_min_size(pos(x, y), egui::vec2(w, h) * scale);
+                let down = input.is_pressed(button);
+                let base = match button {
+                    Button::A | Button::B => Color32::from_rgb(111, 45, 77),
+                    _ => Color32::from_rgb(69, 78, 91),
+                };
+                let fill = if down {
+                    Color32::from_rgb(92, 230, 151)
+                } else {
+                    base
+                };
+                let radius = if matches!(button, Button::A | Button::B) {
+                    25.0
+                } else {
+                    6.0
+                };
+                if down {
+                    painter.rect_filled(
+                        rect.expand(3.0),
+                        radius,
+                        Color32::from_rgba_unmultiplied(92, 230, 151, 70),
+                    );
+                }
+                painter.rect_filled(rect, radius, fill);
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    button_short_name(button),
+                    egui::FontId::monospace(14.0 * scale),
+                    if down { Color32::BLACK } else { Color32::WHITE },
+                );
+            }
+            painter.rect_filled(
+                egui::Rect::from_min_size(pos(76., 66.), egui::vec2(42., 42.) * scale),
+                4.0,
+                Color32::from_rgb(55, 63, 75),
+            );
+            ui.horizontal_wrapped(|ui| {
+                mono(
+                    ui,
+                    format!("P1 $FF00: {}", hex_byte(core.cpu.frontend_bus(), 0xFF00)),
+                );
+                mono(
+                    ui,
+                    format!("IF: {}", hex_byte(core.cpu.frontend_bus(), 0xFF0F)),
+                );
+                mono(
+                    ui,
+                    format!(
+                        "{} pressed",
+                        JOYPAD_BUTTONS
+                            .iter()
+                            .filter(|&&b| input.is_pressed(b))
+                            .count()
+                    ),
+                );
+            });
+            ui.separator();
+            ui.heading("Keyboard mapping");
+            if let Some(b) = input.remapping {
+                ui.label(format!("Press a key for {} — Esc cancels", button_name(b)));
+            } else {
+                ui.weak("Click a binding to change it. Duplicate keys swap assignments.");
+            }
+            let pairs = if ui.available_width() >= 310.0 { 2 } else { 1 };
+            let key_width = if pairs == 2 {
+                ((ui.available_width() - 150.0) / 2.0).clamp(58.0, 100.0)
+            } else {
+                100.0
+            };
+            egui::Grid::new("joypad_keys")
+                .num_columns(pairs * 2)
+                .spacing([8.0, 6.0])
+                .show(ui, |ui| {
+                    for pair in JOYPAD_BUTTONS.chunks(pairs) {
+                        for &b in pair {
+                            let label = RichText::new(button_name(b)).strong().color(
+                                if input.is_pressed(b) {
+                                    Color32::from_rgb(35, 170, 95)
+                                } else {
+                                    ui.visuals().text_color()
+                                },
+                            );
+                            ui.label(label);
+                            let title = if input.remapping == Some(b) {
+                                "Press key…".into()
+                            } else {
+                                key_label(input.key_for(b))
+                            };
+                            if ui
+                                .add_sized([key_width, 24.0], egui::Button::new(title))
+                                .clicked()
+                            {
+                                input.remapping = Some(b);
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+    });
+}
+
 // Split a viewport span at the circular 256-pixel map boundary.
 fn wrapped_span(start: usize, length: usize) -> [(usize, usize); 2] {
     let first = length.min(256 - start);

@@ -64,8 +64,6 @@ impl Joypad {
     }
 
     pub fn release(&mut self, button: Button) {
-        let before = self.read();
-
         match button {
             Button::Right => self.directions |= u4::new(0x1),
             Button::Left => self.directions |= u4::new(0x2),

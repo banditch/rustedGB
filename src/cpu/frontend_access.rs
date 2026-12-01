@@ -1,5 +1,8 @@
 use super::Cpu;
-use crate::{bus::Bus, cartridge::Cartridge};
+use crate::{
+    bus::{Bus, joy::Button},
+    cartridge::Cartridge,
+};
 use std::io;
 use ux::u3;
 
@@ -17,6 +20,12 @@ impl Cpu {
         cpu.sp = 0xFFFE;
         // Peripheral initialization intentionally remains the core's default.
         cpu
+    }
+    pub(crate) fn frontend_press_button(&mut self, button: Button) {
+        self.bus.press_button(button);
+    }
+    pub(crate) fn frontend_release_button(&mut self, button: Button) {
+        self.bus.release_button(button);
     }
     pub(crate) fn frontend_step(&mut self) -> io::Result<u8> {
         self.step()

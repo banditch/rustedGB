@@ -1,4 +1,5 @@
-use crate::{cartridge::Cartridge, cpu::Cpu};
+use crate::{bus::joy::Button, cartridge::Cartridge, cpu::Cpu};
+use eframe::egui::Key;
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -19,6 +20,226 @@ pub fn speed_label(speed: f64) -> String {
 
 pub fn cycle_budget(elapsed: f64, speed: f64) -> f64 {
     elapsed * CLOCK_HZ * speed
+}
+
+pub const JOYPAD_BUTTONS: [Button; 8] = [
+    Button::Right,
+    Button::Left,
+    Button::Up,
+    Button::Down,
+    Button::A,
+    Button::B,
+    Button::Select,
+    Button::Start,
+];
+
+const SUPPORTED_KEYS: [Key; 44] = [
+    Key::ArrowRight,
+    Key::ArrowLeft,
+    Key::ArrowUp,
+    Key::ArrowDown,
+    Key::Space,
+    Key::Enter,
+    Key::Backspace,
+    Key::Tab,
+    Key::Num0,
+    Key::Num1,
+    Key::Num2,
+    Key::Num3,
+    Key::Num4,
+    Key::Num5,
+    Key::Num6,
+    Key::Num7,
+    Key::Num8,
+    Key::Num9,
+    Key::A,
+    Key::B,
+    Key::C,
+    Key::D,
+    Key::E,
+    Key::F,
+    Key::G,
+    Key::H,
+    Key::I,
+    Key::J,
+    Key::K,
+    Key::L,
+    Key::M,
+    Key::N,
+    Key::O,
+    Key::P,
+    Key::Q,
+    Key::R,
+    Key::S,
+    Key::T,
+    Key::U,
+    Key::V,
+    Key::W,
+    Key::X,
+    Key::Y,
+    Key::Z,
+];
+
+pub fn button_name(button: Button) -> &'static str {
+    match button {
+        Button::Right => "Right",
+        Button::Left => "Left",
+        Button::Up => "Up",
+        Button::Down => "Down",
+        Button::A => "A",
+        Button::B => "B",
+        Button::Select => "Select",
+        Button::Start => "Start",
+    }
+}
+
+pub fn button_short_name(button: Button) -> &'static str {
+    match button {
+        Button::Right => "→",
+        Button::Left => "←",
+        Button::Up => "↑",
+        Button::Down => "↓",
+        Button::A => "A",
+        Button::B => "B",
+        Button::Select => "SEL",
+        Button::Start => "STA",
+    }
+}
+
+pub fn default_binding(button: Button) -> Key {
+    match button {
+        Button::Right => Key::ArrowRight,
+        Button::Left => Key::ArrowLeft,
+        Button::Up => Key::ArrowUp,
+        Button::Down => Key::ArrowDown,
+        Button::A => Key::Z,
+        Button::B => Key::X,
+        Button::Select => Key::Backspace,
+        Button::Start => Key::Enter,
+    }
+}
+
+pub fn key_label(key: Key) -> String {
+    match key {
+        Key::ArrowRight => "→".into(),
+        Key::ArrowLeft => "←".into(),
+        Key::ArrowUp => "↑".into(),
+        Key::ArrowDown => "↓".into(),
+        Key::Space => "Space".into(),
+        Key::Enter => "Enter".into(),
+        Key::Backspace => "Backspace".into(),
+        Key::Tab => "Tab".into(),
+        Key::Num0 => "0".into(),
+        Key::Num1 => "1".into(),
+        Key::Num2 => "2".into(),
+        Key::Num3 => "3".into(),
+        Key::Num4 => "4".into(),
+        Key::Num5 => "5".into(),
+        Key::Num6 => "6".into(),
+        Key::Num7 => "7".into(),
+        Key::Num8 => "8".into(),
+        Key::Num9 => "9".into(),
+        _ => format!("{key:?}"),
+    }
+}
+
+#[derive(Clone)]
+pub struct InputConfig {
+    pub bindings: [(Button, Key); 8],
+    pub pressed: [bool; 8],
+    pub remapping: Option<Button>,
+    blocked_key: Option<Key>,
+}
+
+impl Default for InputConfig {
+    fn default() -> Self {
+        Self {
+            bindings: JOYPAD_BUTTONS.map(|button| (button, default_binding(button))),
+            pressed: [false; 8],
+            remapping: None,
+            blocked_key: None,
+        }
+    }
+}
+
+impl InputConfig {
+    pub fn supported_keys() -> &'static [Key] {
+        &SUPPORTED_KEYS
+    }
+    fn index(button: Button) -> usize {
+        JOYPAD_BUTTONS
+            .iter()
+            .position(|b| *b == button)
+            .unwrap_or(0)
+    }
+    pub fn key_for(&self, button: Button) -> Key {
+        self.bindings[Self::index(button)].1
+    }
+    pub fn set_binding(&mut self, button: Button, key: Key) {
+        let index = Self::index(button);
+        // Swap an existing assignment rather than mapping two buttons to one key.
+        if let Some(other) = self.bindings.iter().position(|&(_, k)| k == key) {
+            let old = self.bindings[index].1;
+            self.bindings[other].1 = old;
+        }
+        self.bindings[index].1 = key;
+    }
+    pub fn sample(&mut self, ctx: &eframe::egui::Context) -> [(Button, bool); 8] {
+        ctx.input(|i| {
+            // A key used for rebinding must be released before it becomes gameplay input.
+            if i.focused && self.blocked_key.is_some_and(|key| !i.key_down(key)) {
+                self.blocked_key = None;
+            }
+            let active = i.focused
+                && !i.modifiers.command
+                && !i.modifiers.ctrl
+                && !i.modifiers.alt
+                && self.remapping.is_none();
+            JOYPAD_BUTTONS.map(|b| {
+                let key = self.key_for(b);
+                (
+                    b,
+                    active && self.blocked_key != Some(key) && i.key_down(key),
+                )
+            })
+        })
+    }
+    pub fn capture_binding(&mut self, ctx: &eframe::egui::Context) {
+        let Some(button) = self.remapping else {
+            return;
+        };
+        if ctx.input_mut(|i| i.focused && i.consume_key(eframe::egui::Modifiers::NONE, Key::Escape))
+        {
+            self.remapping = None;
+        } else if let Some(key) = Self::supported_keys().iter().copied().find(|&key| {
+            ctx.input(|i| {
+                i.focused
+                    && !i.modifiers.command
+                    && !i.modifiers.ctrl
+                    && !i.modifiers.alt
+                    && !i.modifiers.shift
+                    && i.key_pressed(key)
+            })
+        }) {
+            ctx.input_mut(|i| {
+                i.consume_key(eframe::egui::Modifiers::NONE, key);
+            });
+            self.set_binding(button, key);
+            self.blocked_key = Some(key);
+            self.remapping = None;
+        }
+    }
+    pub fn reset_defaults(&mut self) {
+        self.bindings = JOYPAD_BUTTONS.map(|b| (b, default_binding(b)));
+        self.remapping = None;
+        self.blocked_key = None;
+    }
+    pub fn is_pressed(&self, button: Button) -> bool {
+        self.pressed[Self::index(button)]
+    }
+    pub fn set_pressed(&mut self, button: Button, pressed: bool) {
+        self.pressed[Self::index(button)] = pressed;
+    }
 }
 
 pub struct Controller {
@@ -87,6 +308,22 @@ impl Controller {
             self.speed = speed;
         }
     }
+    pub fn sync_buttons(&mut self, states: [(Button, bool); 8]) {
+        if self.rom.is_none() {
+            return;
+        }
+        // Release first so changing keys on a shared line is deterministic.
+        for (button, down) in states {
+            if !down {
+                self.cpu.frontend_release_button(button);
+            }
+        }
+        for (button, down) in states {
+            if down {
+                self.cpu.frontend_press_button(button);
+            }
+        }
+    }
     pub fn reset(&mut self) {
         if let Some(path) = self.rom.clone() {
             self.load(&path);
@@ -94,10 +331,6 @@ impl Controller {
     }
     pub fn run(&mut self) {
         if self.rom.is_none() {
-            return;
-        }
-        if self.cpu.frontend_status().2 {
-            self.message = "CPU is stopped; reset to restart (Joypad not implemented)".into();
             return;
         }
         self.running = true;
@@ -111,12 +344,8 @@ impl Controller {
         if self.rom.is_none() {
             return None;
         }
-        if self.cpu.frontend_status().2 {
-            self.running = false;
-            self.message = "CPU stopped (Joypad not implemented)".into();
-            return None;
-        }
         let pc = self.cpu.frontend_pc();
+        let was_stopped = self.cpu.frontend_status().2;
         match self.cpu.frontend_step() {
             Ok(cycles) if cycles > 0 => {
                 self.cycles += u64::from(cycles);
@@ -133,14 +362,19 @@ impl Controller {
                     self.display_frame = *self.cpu.frontend_bus().ppu.get_framebuffer();
                 }
                 if self.cpu.frontend_status().2 {
-                    self.running = false;
-                    self.message = "CPU stopped (Joypad not implemented)".into();
+                    self.message = "STOP — waiting for Joypad".into();
+                } else if was_stopped {
+                    self.message = if self.running { "Running" } else { "Paused" }.into();
                 }
                 Some(cycles)
             }
             Ok(_) => {
-                self.running = false;
-                self.message = "CPU returned zero cycles".into();
+                if self.cpu.frontend_status().2 {
+                    self.message = "STOP — waiting for Joypad".into();
+                } else {
+                    self.running = false;
+                    self.message = "CPU returned zero cycles".into();
+                }
                 None
             }
             Err(e) => {
@@ -163,13 +397,34 @@ impl Controller {
         }
     }
     pub fn run_budget(&mut self, budget: u64) -> u64 {
+        self.run_budget_inner(budget, None)
+    }
+    pub fn run_budget_timed(&mut self, budget: u64, duration: std::time::Duration) -> u64 {
+        self.run_budget_inner(budget, Some(std::time::Instant::now() + duration))
+    }
+    fn run_budget_inner(&mut self, budget: u64, deadline: Option<std::time::Instant>) -> u64 {
         let mut used = 0;
+        let mut instructions = 0u32;
         while self.running && used < budget {
+            if instructions % 128 == 0 && deadline.is_some_and(|d| std::time::Instant::now() >= d) { break; }
+            instructions = instructions.wrapping_add(1);
+            // A sleeping CPU has not reached its next instruction yet.
+            if self.cpu.frontend_status().2
+                && self.cpu.frontend_bus().read_byte(0xFF00).unwrap_or(0xFF) & 0x0F == 0x0F
+            {
+                self.message = "STOP — waiting for Joypad".into();
+                break;
+            }
             if self.check_breakpoint() {
                 break;
             }
             match self.execute() {
-                Some(c) => used += u64::from(c),
+                Some(c) => {
+                    used += u64::from(c);
+                    if self.cpu.frontend_status().2 {
+                        break;
+                    }
+                }
                 None => break,
             }
         }
@@ -200,6 +455,42 @@ impl Controller {
 mod tests {
     use super::*;
 
+    #[test]
+    fn frontend_expired_budget_yields_without_advancing() {
+        let mut core = demo();
+        core.run();
+        assert_eq!(core.run_budget_timed(100_000, std::time::Duration::ZERO), 0);
+        assert_eq!(core.cycles, 0);
+        assert!(core.running);
+        assert!(core.run_budget(1) > 0);
+    }
+
+    #[test]
+    fn frontend_key_binding_swaps_duplicates_and_resets() {
+        let mut input = InputConfig::default();
+        input.set_binding(Button::A, Key::X);
+        assert_eq!(input.key_for(Button::A), Key::X);
+        assert_eq!(input.key_for(Button::B), Key::Z);
+        input.set_binding(Button::Start, Key::Space);
+        assert_eq!(input.key_for(Button::Start), Key::Space);
+        input.reset_defaults();
+        for b in JOYPAD_BUTTONS {
+            assert_eq!(input.key_for(b), default_binding(b));
+        }
+    }
+
+    #[test]
+    fn frontend_joypad_visualizer_tracks_each_button() {
+        let mut input = InputConfig::default();
+        for button in JOYPAD_BUTTONS {
+            input.set_pressed(button, true);
+            for other in JOYPAD_BUTTONS {
+                assert_eq!(input.is_pressed(other), button == other);
+            }
+            input.set_pressed(button, false);
+        }
+    }
+
     fn demo() -> Controller {
         let mut core = Controller::default();
         let path = Path::new(concat!(
@@ -208,6 +499,65 @@ mod tests {
         ));
         assert!(core.load(path), "{}", core.message);
         core
+    }
+
+    fn stop_demo() -> Controller {
+        let mut rom = vec![0u8; 32768];
+        // LD A,$10; LDH ($00),A; STOP; NOP; JR -2.
+        rom[0x100..0x109].copy_from_slice(&[0x3E, 0x10, 0xE0, 0x00, 0x10, 0x00, 0x00, 0x18, 0xFE]);
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), rom).unwrap();
+        let mut core = Controller::default();
+        assert!(core.load(file.path()), "{}", core.message);
+        core
+    }
+
+    fn keys(a: bool) -> [(Button, bool); 8] {
+        [
+            (Button::Right, false),
+            (Button::Left, false),
+            (Button::Up, false),
+            (Button::Down, false),
+            (Button::A, a),
+            (Button::B, false),
+            (Button::Select, false),
+            (Button::Start, false),
+        ]
+    }
+
+    #[test]
+    fn frontend_joypad_stop_wait_and_resume() {
+        let mut core = stop_demo();
+        core.run();
+        core.run_budget(100);
+        assert!(core.cpu.frontend_status().2);
+        assert!(core.running);
+        assert_eq!(core.cpu.frontend_pc(), 0x106);
+        let counters = (core.cycles, core.steps, core.frames);
+        assert_eq!(core.run_budget(100_000), 0);
+        assert_eq!((core.cycles, core.steps, core.frames), counters);
+        core.sync_buttons(keys(true));
+        assert_eq!(core.run_budget(1), 4);
+        assert!(!core.cpu.frontend_status().2);
+        assert_eq!(core.cpu.frontend_pc(), 0x107);
+        core.sync_buttons(keys(false));
+        assert_eq!(core.cpu.frontend_bus().read_byte(0xFF00), Some(0xDF));
+    }
+
+    #[test]
+    fn frontend_joypad_step_frame_does_not_spin_in_stop() {
+        let mut core = stop_demo();
+        core.step_frame();
+        assert!(core.cpu.frontend_status().2);
+        assert!(!core.running);
+        let cycles = core.cycles;
+        core.step_frame();
+        assert_eq!(core.cycles, cycles);
+        core.sync_buttons(keys(true));
+        assert!(!core.running);
+        core.step();
+        assert!(!core.cpu.frontend_status().2);
+        assert_eq!(core.cpu.frontend_pc(), 0x107);
     }
 
     #[test]

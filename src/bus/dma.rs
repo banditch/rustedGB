@@ -1,5 +1,3 @@
-use std::io::Error;
-
 use crate::bus::Bus;
 
 #[derive(Debug, Default)]
