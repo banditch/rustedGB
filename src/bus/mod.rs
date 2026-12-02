@@ -60,7 +60,7 @@ impl Bus {
         match get_region(addr) {
             (0x0000, 0x7FFF) => self.car.read_byte(addr), // C ROM,
             (0x8000, 0x9FFF) => Some(self.ppu.vram[(addr - 0x8000) as usize]), // VRAM,
-            (0xA000, 0xBFFF) => None,                     // C RAM,
+            (0xA000, 0xBFFF) => self.car.read_byte(addr), // C RAM,
             (0xC000, 0xDFFF) => Some(self.wram[(addr - 0xC000) as usize]), // WRAM
             (0xE000, 0xFDFF) => Some(self.wram[(addr - 0xE000) as usize]), // WRAM ECHO,
             (0xFE00, 0xFE9F) => Some(self.ppu.oam[(addr - 0xFE00) as usize]), // OAM,
@@ -94,13 +94,13 @@ impl Bus {
 
     pub fn write_byte(&mut self, addr: u16, byte: u8) -> Option<()> {
         match get_region(addr) {
-            (0x0000, 0x7FFF) => None, // C ROM,
+            (0x0000, 0x7FFF) => self.car.write_byte(addr, byte), // C ROM,
             (0x8000, 0x9FFF) => Some(self.ppu.vram[(addr - 0x8000) as usize] = byte), // VRAM,
-            (0xA000, 0xBFFF) => None, // C RAM,
+            (0xA000, 0xBFFF) => self.car.write_byte(addr, byte), // C RAM,
             (0xC000, 0xDFFF) => Some(self.wram[(addr - 0xC000) as usize] = byte), // WRAM
             (0xE000, 0xFDFF) => Some(self.wram[(addr - 0xE000) as usize] = byte), // WRAM ECHO,
             (0xFE00, 0xFE9F) => Some(self.ppu.oam[(addr - 0xFE00) as usize] = byte), // OAM,
-            (0xFEA0, 0xFEFF) => None, // UNUSABLE,
+            (0xFEA0, 0xFEFF) => None,                            // UNUSABLE,
             (0xFF00, 0xFF7F) => match addr {
                 0xFF00 => Some(if self.joy.write(byte) {
                     self.ifreg |= 0x10
@@ -134,7 +134,7 @@ impl Bus {
                 _ => None,
             }, // IO REG,
             (0xFF80, 0xFFFE) => Some(self.hram[(addr - 0xFF80) as usize] = byte), // HRAM
-            (0xFFFF, 0xFFFF) => Some(self.iereg = byte), // INTERRUPT ENABLE,
+            (0xFFFF, 0xFFFF) => Some(self.iereg = byte),         // INTERRUPT ENABLE,
             _ => None,
         }
     }

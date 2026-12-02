@@ -254,6 +254,7 @@ pub struct Controller {
     pub message: String,
     pub display_dirty: bool,
     pub display_frame: [[u2; 160]; 144],
+    save_path: Option<PathBuf>,
     skip_breakpoint: Option<u16>,
     lcd_on: bool,
 }
@@ -271,21 +272,76 @@ impl Default for Controller {
             message: "Open a ROM to begin".into(),
             display_dirty: true,
             display_frame: [[u2::new(0); 160]; 144],
+            save_path: None,
             skip_breakpoint: None,
             lcd_on: false,
         }
     }
 }
 impl Controller {
+    pub fn save_battery_ram(&mut self) -> bool {
+        let Some(path) = self.save_path.as_ref() else { return true; };
+        let result = (|| -> std::io::Result<()> {
+            // Write a sibling temporary file first, so a failed write cannot
+            // truncate an existing save. Rename replaces it on macOS/Unix.
+            let mut temp = path.as_os_str().to_os_string();
+            temp.push(format!(".{}.tmp", std::process::id()));
+            let temp = PathBuf::from(temp);
+            let temp_str = temp.to_str().ok_or_else(|| std::io::Error::new(
+                std::io::ErrorKind::InvalidInput, "Non-UTF-8 save path"))?;
+            let reservation = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+            drop(reservation);
+            let result = (|| -> std::io::Result<()> {
+                self.cpu.frontend_bus().frontend_save_ram(temp_str)?;
+                std::fs::OpenOptions::new().write(true).open(&temp)?.sync_all()?;
+                std::fs::rename(&temp, path)
+            })();
+            if result.is_err() { let _ = std::fs::remove_file(&temp); }
+            result
+        })();
+        match result {
+            Ok(()) => true,
+            Err(e) => {
+                self.running = false;
+                self.message = format!("RAM save failed: {e}");
+                false
+            }
+        }
+    }
+
     pub fn load(&mut self, path: &Path) -> bool {
         self.running = false;
+        if !self.save_battery_ram() { return false; }
         let Some(path_str) = path.to_str() else {
-            self.message = "Non-UTF-8 ROM path is unsupported by Cartridge::load".into();
+            self.message = "ROM load failed: Non-UTF-8 ROM path".into();
             return false;
         };
         match Cartridge::load(path_str) {
-            Ok(cart) => {
+            Ok(mut cart) => {
+                // The freshly loaded cartridge maps bank zero at $0147.
+                let save_path = if cart.read_byte(0x0147) == Some(0x03) {
+                    Some(path.with_extension("sav"))
+                } else { None };
+                if let Some(save) = &save_path {
+                    if save == path {
+                        self.message = "ROM load failed: save path equals ROM path".into();
+                        return false;
+                    }
+                    let Some(save_str) = save.to_str() else {
+                        self.message = "ROM load failed: Non-UTF-8 save path".into();
+                        return false;
+                    };
+                    match cart.load_ram(save_str) {
+                        Ok(()) => {},
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+                        Err(e) => {
+                            self.message = format!("ROM load failed: RAM load failed: {e}");
+                            return false;
+                        }
+                    }
+                }
                 self.cpu = Cpu::frontend_load(cart);
+                self.save_path = save_path;
                 self.rom = Some(path.to_owned());
                 self.cycles = 0;
                 self.steps = 0;
@@ -302,6 +358,14 @@ impl Controller {
                 false
             }
         }
+    }
+
+    pub fn close_rom(&mut self) -> bool {
+        if !self.save_battery_ram() { return false; }
+        let speed = self.speed;
+        *self = Self::default();
+        self.set_speed(speed);
+        true
     }
     pub fn set_speed(&mut self, speed: f64) {
         if SPEEDS.contains(&speed) {
@@ -489,6 +553,79 @@ mod tests {
             }
             input.set_pressed(button, false);
         }
+    }
+
+    fn battery_fixture(path: &Path, ctype: u8) {
+        let mut rom = vec![0; 0x8000];
+        rom[0x147] = ctype;
+        rom[0x149] = 2;
+        // Enable RAM, then write $42 to $A000.
+        rom[0x100..0x10A].copy_from_slice(&[
+            0x3E, 0x0A, 0xEA, 0x00, 0x00,
+            0x3E, 0x42, 0xEA, 0x00, 0xA0,
+        ]);
+        std::fs::write(path, rom).unwrap();
+    }
+
+    #[test]
+    fn frontend_battery_ram_reset_and_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.gb");
+        battery_fixture(&path, 3);
+        let mut core = Controller::default();
+        assert!(core.load(&path), "{}", core.message);
+        for _ in 0..4 { core.step(); }
+        assert_eq!(core.cpu.frontend_bus().read_byte(0xA000), Some(0x42));
+        core.reset();
+        assert_eq!(core.cpu.frontend_bus().read_byte(0xA000), Some(0xFF));
+        for _ in 0..2 { core.step(); }
+        assert_eq!(core.cpu.frontend_bus().read_byte(0xA000), Some(0x42));
+        assert!(core.close_rom());
+        assert!(core.rom.is_none());
+        assert_eq!(std::fs::read(path.with_extension("sav")).unwrap()[0], 0x42);
+    }
+
+    #[test]
+    fn frontend_non_battery_ram_is_not_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.gb");
+        battery_fixture(&path, 2);
+        let mut core = Controller::default();
+        assert!(core.load(&path));
+        for _ in 0..4 { core.step(); }
+        assert!(core.close_rom());
+        assert!(!path.with_extension("sav").exists());
+    }
+
+    #[test]
+    fn frontend_invalid_save_does_not_replace_cartridge() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.gb");
+        let bad = dir.path().join("bad.gb");
+        battery_fixture(&path, 3);
+        battery_fixture(&bad, 3);
+        std::fs::write(bad.with_extension("sav"), [1]).unwrap();
+        let mut core = Controller::default();
+        assert!(core.load(&path));
+        for _ in 0..4 { core.step(); }
+        assert!(!core.load(&bad));
+        assert_eq!(core.rom.as_deref(), Some(path.as_path()));
+        assert_eq!(core.cpu.frontend_bus().read_byte(0xA000), Some(0x42));
+        assert_eq!(std::fs::read(bad.with_extension("sav")).unwrap(), vec![1]);
+    }
+
+    #[test]
+    fn frontend_failed_save_keeps_cartridge() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.gb");
+        battery_fixture(&path, 3);
+        let mut core = Controller::default();
+        assert!(core.load(&path));
+        for _ in 0..4 { core.step(); }
+        std::fs::create_dir(path.with_extension("sav")).unwrap();
+        assert!(!core.close_rom());
+        assert_eq!(core.rom.as_deref(), Some(path.as_path()));
+        assert_eq!(core.cpu.frontend_bus().read_byte(0xA000), Some(0x42));
     }
 
     fn demo() -> Controller {

@@ -1,55 +1,206 @@
+use std::io::Error;
+use ux::{u2, u5};
+
+#[derive(Debug)]
+enum Mbc {
+    RomOnly,
+    Mbc1 {
+        ram_enabled: bool,
+        rom_bank: u5,
+        bank: u2,
+        mode: bool,
+    },
+}
+
 #[derive(Debug)]
 pub struct Cartridge {
-    data: [u8; 32768],
+    data: Vec<u8>,
+    ram: Vec<u8>,
     title: Option<String>,
+    mbc: Mbc,
     ctype: u8,
-    roms: u8,
-    rams: u8,
+    rom_size: u8,
+    ram_size: u8,
+}
+
+fn error() -> Error {
+    return std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid rom");
 }
 
 impl Cartridge {
     pub fn new() -> Cartridge {
         Cartridge {
-            data: [0x00; 32768],
+            data: vec![0x0; 32768],
+            ram: Vec::new(),
             title: None,
-            ctype: 0x00, // 0x0147
-            roms: 0x00,  // 0x0148
-            rams: 0x00,  // 0x0149
+            mbc: Mbc::RomOnly,
+            ctype: 0x00,    // 0x0147
+            rom_size: 0x00, // 0x0148
+            ram_size: 0x00, // 0x0149
         }
     }
+
     pub fn load(path: &str) -> Result<Cartridge, std::io::Error> {
         let rom: Vec<u8> = std::fs::read(path)?;
         let mut car = Cartridge::new();
-        if rom.len() != 32768 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "invalid rom",
-            ));
+        if rom.len() < 0x150 {
+            return Err(error());
         }
-        car.data.copy_from_slice(&rom);
-        car.ctype = car.data[0x0147];
-        car.roms = car.data[0x0148];
-        car.rams = car.data[0x0149];
 
-        if car.ctype != 0x00 || car.roms != 0x00 || car.rams != 0x00 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "rom not suported",
-            ));
+        car.data = rom;
+        car.ctype = car.data[0x0147];
+        car.rom_size = car.data[0x0148];
+
+        car.ram_size = car.data[0x0149];
+
+        match car.ctype {
+            0x0 => {
+                if car.rom_size != 0 || car.ram_size != 0 {
+                    return Err(error());
+                }
+            }
+            0x1..=0x3 => {
+                car.mbc = Mbc::Mbc1 {
+                    ram_enabled: false,
+                    rom_bank: u5::new(0x1),
+                    bank: u2::new(0x0),
+                    mode: false,
+                };
+
+                match car.ctype {
+                    0x1 => {
+                        if car.rom_size > 0x06 || car.ram_size != 0 {
+                            return Err(error());
+                        }
+                    }
+                    0x2..=0x3 => {
+                        if car.rom_size > 0x06 || !(0x2..=0x3).contains(&car.ram_size) {
+                            return Err(error());
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            _ => return Err(error()),
         }
+
+        let size = 32768usize << car.rom_size;
+
+        if car.data.len() != size {
+            return Err(error());
+        }
+
+        match car.ram_size {
+            0x02 => car.ram = vec![0x0; 0x2000],
+            0x03 => car.ram = vec![0x0; 0x8000],
+            _ => (),
+        }
+
         Ok(car)
     }
 
     pub fn read_byte(&self, addr: u16) -> Option<u8> {
-        if addr < 0x8000 {
-            Some(self.data[addr as usize])
-        } else {
-            None
+        match &self.mbc {
+            Mbc::RomOnly => {
+                if addr < 0x8000 {
+                    Some(self.data[addr as usize])
+                } else {
+                    None
+                }
+            }
+            Mbc::Mbc1 {
+                ram_enabled,
+                rom_bank,
+                bank,
+                mode,
+            } => match addr {
+                0x0000..=0x3FFF => {
+                    let sel_bank = if *mode {
+                        (u8::from(*bank) as usize) << 5
+                    } else {
+                        0
+                    };
+
+                    let mask = (self.data.len() / 0x4000) - 1;
+                    let index = (sel_bank & mask) * 0x4000 + addr as usize;
+
+                    Some(self.data[index])
+                }
+                0x4000..=0x7FFF => {
+                    let sel_bank = ((u8::from(*bank) as usize) << 5) | u8::from(*rom_bank) as usize;
+
+                    let mask = (self.data.len() / 0x4000) - 1;
+                    let index = (sel_bank & mask) * 0x4000 + (addr as usize - 0x4000);
+
+                    Some(self.data[index])
+                }
+                0xA000..=0xBFFF => {
+                    if !*ram_enabled || self.ram.is_empty() {
+                        return Some(0xFF);
+                    }
+
+                    let sel_bank = if *mode { *bank } else { u2::new(0) };
+
+                    let mask = (self.ram.len() / 0x2000) - 1;
+                    let index =
+                        (u8::from(sel_bank) as usize & mask) * 0x2000 + (addr as usize - 0xA000);
+
+                    Some(self.ram[index])
+                }
+                _ => None,
+            },
         }
     }
 
     pub fn write_byte(&mut self, addr: u16, byte: u8) -> Option<()> {
-        None
+        match &mut self.mbc {
+            Mbc::Mbc1 {
+                ram_enabled,
+                rom_bank,
+                bank,
+                mode,
+            } => match addr {
+                0x0000..=0x1FFF => Some(*ram_enabled = byte & 0x0F == 0x0A),
+                0x2000..=0x3FFF => Some(
+                    *rom_bank = if byte & 0x1F != 0 {
+                        u5::new(byte & 0x1F)
+                    } else {
+                        u5::new(1)
+                    },
+                ),
+                0x4000..=0x5FFF => Some(*bank = u2::new(byte & 0x03)),
+                0x6000..=0x7FFF => Some(*mode = byte & 0x01 != 0),
+                0xA000..=0xBFFF => {
+                    if !*ram_enabled || self.ram.is_empty() {
+                        return Some(());
+                    }
+                    let sel_bank: u2 = if *mode { *bank } else { u2::new(0) };
+                    let mask = (self.ram.len() / 0x2000) - 1;
+                    let index =
+                        (u8::from(sel_bank) as usize & mask) * 0x2000 + (addr as usize - 0xA000);
+                    self.ram[index] = byte;
+                    Some(())
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn load_ram(&mut self, path: &str) -> Result<(), Error> {
+        let loaded: Vec<u8> = std::fs::read(path)?;
+
+        if loaded.len() != self.ram.len() {
+            return Err(error());
+        };
+
+        self.ram = loaded;
+
+        Ok(())
+    }
+
+    pub fn save_ram(&self, path: &str) -> Result<(), Error> {
+        std::fs::write(path, &self.ram)
     }
 }
 
