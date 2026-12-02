@@ -1,6 +1,10 @@
 use std::io::Error;
 use ux::{u2, u4, u5, u7};
 
+mod rtc;
+
+use crate::cartridge::rtc::RTCStr;
+
 #[derive(Debug)]
 enum Mbc {
     RomOnly,
@@ -18,6 +22,7 @@ enum Mbc {
         ram_enabled: bool,
         rom_bank: u7,
         bank: u8,
+        rtc: Option<RTCStr>,
     },
 }
 
@@ -107,16 +112,27 @@ impl Cartridge {
                     ram_enabled: false,
                     rom_bank: u7::new(0x1),
                     bank: 0x0,
+                    rtc: if [0xF, 0x10].contains(&car.ctype) {
+                        Some(RTCStr::default())
+                    } else {
+                        None
+                    },
                 };
                 if car.rom_size > 0x06 {
                     return Err(error());
                 }
 
                 match car.ctype {
-                    0xF if car.ram_size != 0x00 => return Err(error()),
-                    0x10 if !(0x02..=0x03).contains(&car.ram_size) => return Err(error()),
-                    0x11 if car.ram_size != 0x00 => return Err(error()),
-                    0x12..=0x13 if !(0x02..=0x03).contains(&car.ram_size) => return Err(error()),
+                    0xF | 0x11 => {
+                        if car.ram_size != 0x00 {
+                            return Err(error());
+                        }
+                    }
+                    0x10..=0x13 => {
+                        if !(0x02..=0x03).contains(&car.ram_size) {
+                            return Err(error());
+                        }
+                    }
                     _ => (),
                 }
             }
@@ -212,6 +228,7 @@ impl Cartridge {
                 ram_enabled,
                 rom_bank,
                 bank,
+                rtc,
             } => match addr {
                 0x0000..=0x3FFF => Some(self.data[addr as usize]),
                 0x4000..=0x7FFF => {
@@ -221,11 +238,24 @@ impl Cartridge {
                     Some(self.data[index])
                 }
                 0xA000..=0xBFFF => {
-                    if !*ram_enabled || self.ram.is_empty() || *bank > 0x03 {
+                    if !*ram_enabled {
                         return Some(0xFF);
                     }
+
+                    if (0x08..=0x0C).contains(bank) {
+                        if let Some(clock) = rtc {
+                            return Some(clock.read(*bank));
+                        }
+                        return Some(0xFF);
+                    }
+
+                    if self.ram.is_empty() || *bank > 0x03 {
+                        return Some(0xFF);
+                    }
+
                     let mask = (self.ram.len() / 0x2000) - 1;
                     let index = (*bank as usize & mask) * 0x2000 + (addr as usize - 0xA000);
+
                     Some(self.ram[index])
                 }
                 _ => None,
@@ -287,6 +317,7 @@ impl Cartridge {
                 ram_enabled,
                 rom_bank,
                 bank,
+                rtc,
             } => match addr {
                 0x0000..=0x1FFF => Some(*ram_enabled = byte & 0x0F == 0x0A),
                 0x2000..=0x3FFF => Some(
@@ -297,14 +328,34 @@ impl Cartridge {
                     },
                 ),
                 0x4000..=0x5FFF => Some(*bank = byte),
-                0x6000..=0x7FFF => Some(()),
+                0x6000..=0x7FFF => {
+                    if let Some(clock) = rtc {
+                        clock.latch(byte);
+                    }
+
+                    Some(())
+                }
                 0xA000..=0xBFFF => {
-                    if !*ram_enabled || self.ram.is_empty() || *bank > 0x03 {
+                    if !*ram_enabled {
                         return Some(());
                     }
+
+                    if (0x08..=0x0C).contains(bank) {
+                        if let Some(clock) = rtc {
+                            clock.write(*bank, byte);
+                        }
+                        return Some(());
+                    }
+
+                    if self.ram.is_empty() || *bank > 0x03 {
+                        return Some(());
+                    }
+
                     let mask = (self.ram.len() / 0x2000) - 1;
                     let index = (*bank as usize & mask) * 0x2000 + (addr as usize - 0xA000);
+
                     self.ram[index] = byte;
+
                     Some(())
                 }
                 _ => None,
@@ -327,6 +378,28 @@ impl Cartridge {
 
     pub fn save_ram(&self, path: &str) -> Result<(), Error> {
         std::fs::write(path, &self.ram)
+    }
+
+    pub fn load_rtc(&mut self, path: &str) -> Result<(), Error> {
+        if let Mbc::Mbc3 {
+            rtc: Some(clock), ..
+        } = &mut self.mbc
+        {
+            return clock.load(path);
+        }
+
+        Ok(())
+    }
+
+    pub fn save_rtc(&mut self, path: &str) -> Result<(), Error> {
+        if let Mbc::Mbc3 {
+            rtc: Some(clock), ..
+        } = &mut self.mbc
+        {
+            return clock.save(path);
+        }
+
+        Ok(())
     }
 }
 

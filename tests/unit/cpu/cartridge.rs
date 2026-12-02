@@ -1199,6 +1199,7 @@ mod mbc3_tests {
                 ram_enabled,
                 rom_bank,
                 bank,
+                ..
             } => {
                 assert!(!*ram_enabled);
                 assert_eq!(u8::from(*rom_bank), 1);
@@ -1547,29 +1548,6 @@ mod mbc3_tests {
 
             assert_eq!(car.read_byte(0x4000), Some(127));
         }
-    }
-
-    // RTC selection and invalid banks
-
-    #[test]
-    fn test_rtc_selection_without_rtc_implementation() {
-        let rom = make_rom(0x10, 0x00, 0x03);
-        let mut car = load_rom(&rom).unwrap();
-
-        car.write_byte(0x0000, 0x0A);
-
-        let original = car.ram.clone();
-
-        for register in 0x08..=0x0C {
-            car.write_byte(0x4000, register);
-
-            assert_eq!(car.read_byte(0xA000), Some(0xFF));
-            assert_eq!(car.read_byte(0xBFFF), Some(0xFF));
-
-            assert_eq!(car.write_byte(0xA000, 0x42), Some(()));
-        }
-
-        assert_eq!(car.ram, original);
     }
 
     #[test]
@@ -1952,5 +1930,405 @@ mod mbc3_integration_tests {
         assert_eq!((cpu.frontend_pairs()[0] >> 8) as u8, 0x42);
 
         assert_eq!(cpu.frontend_bus().read_byte(0xA000), Some(0x42));
+    }
+}
+
+mod rtc_integration_tests {
+    use super::*;
+    use crate::{bus::Bus, cpu::Cpu};
+    use tempfile::tempdir;
+
+    // Helpers
+
+    fn make_cartridge(ctype: u8, program: &[u8]) -> Cartridge {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("rtc.gb");
+
+        let mut rom = vec![0; 0x10000];
+
+        for bank in 0..4 {
+            rom[bank * 0x4000..(bank + 1) * 0x4000].fill(bank as u8);
+        }
+
+        rom[0x0147] = ctype;
+        rom[0x0148] = 0x01;
+
+        rom[0x0149] = match ctype {
+            0x10 | 0x12 | 0x13 => 0x03,
+            _ => 0x00,
+        };
+
+        rom[0x0100..0x0100 + program.len()].copy_from_slice(program);
+
+        std::fs::write(&path, rom).unwrap();
+
+        Cartridge::load(path.to_str().unwrap()).unwrap()
+    }
+
+    fn enable(car: &mut Cartridge) {
+        car.write_byte(0x0000, 0x0A);
+    }
+
+    fn latch(car: &mut Cartridge) {
+        car.write_byte(0x6000, 0x00);
+        car.write_byte(0x6000, 0x01);
+    }
+
+    fn write_register(car: &mut Cartridge, reg: u8, byte: u8) {
+        car.write_byte(0x4000, reg);
+        car.write_byte(0xA000, byte);
+    }
+
+    fn read_register(car: &mut Cartridge, reg: u8) -> u8 {
+        car.write_byte(0x4000, reg);
+        car.read_byte(0xA000).unwrap()
+    }
+
+    fn run_steps(cpu: &mut Cpu, steps: usize) {
+        for _ in 0..steps {
+            cpu.frontend_step().unwrap();
+        }
+    }
+
+    // Cartridge integration
+
+    #[test]
+    fn test_rtc_availability_by_cartridge_type() {
+        for ctype in 0x0F..=0x13 {
+            let car = make_cartridge(ctype, &[]);
+
+            match &car.mbc {
+                Mbc::Mbc3 { rtc, .. } => {
+                    assert_eq!(rtc.is_some(), matches!(ctype, 0x0F | 0x10));
+                }
+                _ => panic!("Expected MBC3"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_rtc_without_external_ram() {
+        let mut car = make_cartridge(0x0F, &[]);
+
+        assert!(car.ram.is_empty());
+
+        enable(&mut car);
+
+        write_register(&mut car, 0x0C, 0x40);
+        write_register(&mut car, 0x08, 42);
+
+        latch(&mut car);
+
+        assert_eq!(read_register(&mut car, 0x08), 42);
+
+        car.write_byte(0x4000, 0x00);
+
+        assert_eq!(car.read_byte(0xA000), Some(0xFF));
+    }
+
+    #[test]
+    fn test_rtc_disabled_access() {
+        let mut car = make_cartridge(0x10, &[]);
+
+        enable(&mut car);
+
+        write_register(&mut car, 0x0C, 0x40);
+        write_register(&mut car, 0x08, 42);
+
+        latch(&mut car);
+
+        car.write_byte(0x0000, 0x00);
+
+        assert_eq!(read_register(&mut car, 0x08), 0xFF);
+
+        write_register(&mut car, 0x08, 10);
+
+        enable(&mut car);
+        latch(&mut car);
+
+        assert_eq!(read_register(&mut car, 0x08), 42);
+    }
+
+    #[test]
+    fn test_rtc_address_mirroring() {
+        let mut car = make_cartridge(0x10, &[]);
+
+        enable(&mut car);
+
+        write_register(&mut car, 0x0C, 0x40);
+
+        car.write_byte(0x4000, 0x08);
+        car.write_byte(0xBFFF, 42);
+
+        latch(&mut car);
+
+        for addr in 0xA000u16..=0xBFFF {
+            assert_eq!(car.read_byte(addr), Some(42));
+        }
+
+        car.write_byte(0xA123, 35);
+
+        latch(&mut car);
+
+        assert_eq!(car.read_byte(0xBFFF), Some(35));
+    }
+
+    #[test]
+    fn test_rtc_and_ram_are_independent() {
+        let mut car = make_cartridge(0x10, &[]);
+
+        enable(&mut car);
+
+        for bank in 0u8..=3 {
+            car.write_byte(0x4000, bank);
+            car.write_byte(0xA000, 0x40 + bank);
+        }
+
+        let original_ram = car.ram.clone();
+
+        write_register(&mut car, 0x0C, 0x40);
+        write_register(&mut car, 0x08, 42);
+        write_register(&mut car, 0x09, 35);
+
+        latch(&mut car);
+
+        assert_eq!(car.ram, original_ram);
+
+        for bank in 0u8..=3 {
+            car.write_byte(0x4000, bank);
+
+            assert_eq!(car.read_byte(0xA000), Some(0x40 + bank));
+        }
+
+        assert_eq!(read_register(&mut car, 0x08), 42);
+
+        assert_eq!(read_register(&mut car, 0x09), 35);
+    }
+
+    #[test]
+    fn test_rtc_does_not_affect_rom_banking() {
+        let mut car = make_cartridge(0x10, &[]);
+
+        enable(&mut car);
+
+        write_register(&mut car, 0x0C, 0x40);
+        write_register(&mut car, 0x08, 42);
+
+        latch(&mut car);
+
+        for bank in 1u8..=3 {
+            car.write_byte(0x2000, bank);
+
+            assert_eq!(car.read_byte(0x4000), Some(bank));
+
+            assert_eq!(read_register(&mut car, 0x08), 42);
+        }
+    }
+
+    #[test]
+    fn test_rtc_unavailable_on_non_timer_cartridges() {
+        for ctype in [0x11, 0x12, 0x13] {
+            let mut car = make_cartridge(ctype, &[]);
+
+            enable(&mut car);
+
+            let original_ram = car.ram.clone();
+
+            for reg in 0x08..=0x0C {
+                write_register(&mut car, reg, 42);
+
+                latch(&mut car);
+
+                assert_eq!(read_register(&mut car, reg), 0xFF);
+            }
+
+            assert_eq!(car.ram, original_ram);
+        }
+    }
+
+    #[test]
+    fn test_rtc_latching_when_access_disabled() {
+        let mut car = make_cartridge(0x10, &[]);
+
+        enable(&mut car);
+
+        write_register(&mut car, 0x0C, 0x40);
+        write_register(&mut car, 0x08, 42);
+
+        car.write_byte(0x0000, 0x00);
+
+        latch(&mut car);
+
+        enable(&mut car);
+
+        assert_eq!(read_register(&mut car, 0x08), 42);
+    }
+
+    #[test]
+    fn test_cartridge_rtc_persistence_roundtrip() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("game.rtc");
+
+        for ctype in [0x0F, 0x10] {
+            let mut original = make_cartridge(ctype, &[]);
+
+            enable(&mut original);
+
+            write_register(&mut original, 0x0C, 0xC1);
+            write_register(&mut original, 0x08, 42);
+            write_register(&mut original, 0x09, 35);
+            write_register(&mut original, 0x0A, 21);
+            write_register(&mut original, 0x0B, 0xAB);
+
+            original.save_rtc(path.to_str().unwrap()).unwrap();
+
+            let mut restored = make_cartridge(ctype, &[]);
+
+            restored.load_rtc(path.to_str().unwrap()).unwrap();
+
+            enable(&mut restored);
+            latch(&mut restored);
+
+            assert_eq!(read_register(&mut restored, 0x08), 42);
+
+            assert_eq!(read_register(&mut restored, 0x09), 35);
+
+            assert_eq!(read_register(&mut restored, 0x0A), 21);
+
+            assert_eq!(read_register(&mut restored, 0x0B), 0xAB);
+
+            assert_eq!(read_register(&mut restored, 0x0C), 0xC1);
+        }
+    }
+
+    #[test]
+    fn test_rtc_persistence_without_rtc() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("game.rtc");
+
+        for ctype in [0x11, 0x12, 0x13] {
+            let mut car = make_cartridge(ctype, &[]);
+
+            assert!(car.load_rtc(path.to_str().unwrap()).is_ok());
+
+            assert!(car.save_rtc(path.to_str().unwrap()).is_ok());
+
+            assert!(!path.exists());
+        }
+    }
+
+    // Bus integration
+
+    #[test]
+    fn test_bus_rtc_register_access() {
+        let mut bus = Bus::default();
+
+        bus.install_cartridge(make_cartridge(0x0F, &[]));
+
+        bus.write_byte(0x0000, 0x0A);
+
+        // Halt RTC.
+        bus.write_byte(0x4000, 0x0C);
+        bus.write_byte(0xA000, 0x40);
+
+        // Write seconds.
+        bus.write_byte(0x4000, 0x08);
+        bus.write_byte(0xA000, 42);
+
+        // Latch.
+        bus.write_byte(0x6000, 0x00);
+        bus.write_byte(0x6000, 0x01);
+
+        assert_eq!(bus.read_byte(0xA000), Some(42));
+
+        assert_eq!(bus.read_byte(0xBFFF), Some(42));
+
+        bus.write_byte(0x0000, 0x00);
+
+        assert_eq!(bus.read_byte(0xA000), Some(0xFF));
+    }
+
+    #[test]
+    fn test_bus_rtc_and_ram_switching() {
+        let mut bus = Bus::default();
+
+        bus.install_cartridge(make_cartridge(0x10, &[]));
+
+        bus.write_byte(0x0000, 0x0A);
+
+        // RAM bank 2.
+        bus.write_byte(0x4000, 0x02);
+        bus.write_byte(0xA000, 0xAB);
+
+        // Halt RTC.
+        bus.write_byte(0x4000, 0x0C);
+        bus.write_byte(0xA000, 0x40);
+
+        // Write seconds.
+        bus.write_byte(0x4000, 0x08);
+        bus.write_byte(0xA000, 42);
+
+        bus.write_byte(0x6000, 0x00);
+        bus.write_byte(0x6000, 0x01);
+
+        assert_eq!(bus.read_byte(0xA000), Some(42));
+
+        bus.write_byte(0x4000, 0x02);
+
+        assert_eq!(bus.read_byte(0xA000), Some(0xAB));
+
+        bus.write_byte(0x4000, 0x08);
+
+        assert_eq!(bus.read_byte(0xA000), Some(42));
+    }
+
+    // CPU integration
+
+    #[test]
+    fn test_cpu_rtc_write_latch_and_read() {
+        let program = [
+            0x3E, 0x0A, 0xEA, 0x00, 0x00, // Enable RTC
+            0x3E, 0x0C, 0xEA, 0x00, 0x40, // Select Day High
+            0x3E, 0x40, 0xEA, 0x00, 0xA0, // Halt RTC
+            0x3E, 0x08, 0xEA, 0x00, 0x40, // Select seconds
+            0x3E, 0x2A, 0xEA, 0x00, 0xA0, // Write 42
+            0x3E, 0x00, 0xEA, 0x00, 0x60, // Latch preparation
+            0x3E, 0x01, 0xEA, 0x00, 0x60, // Latch
+            0xFA, 0x00, 0xA0, // Read seconds
+        ];
+
+        let mut cpu = Cpu::frontend_load(make_cartridge(0x0F, &program));
+
+        run_steps(&mut cpu, 15);
+
+        assert_eq!((cpu.frontend_pairs()[0] >> 8) as u8, 42);
+
+        assert_eq!(cpu.frontend_bus().read_byte(0xA000), Some(42));
+    }
+
+    #[test]
+    fn test_cpu_rtc_latched_value_remains_frozen() {
+        let program = [
+            0x3E, 0x0A, 0xEA, 0x00, 0x00, // Enable RTC
+            0x3E, 0x0C, 0xEA, 0x00, 0x40, // Select Day High
+            0x3E, 0x40, 0xEA, 0x00, 0xA0, // Halt RTC
+            0x3E, 0x08, 0xEA, 0x00, 0x40, // Select seconds
+            0x3E, 0x0A, 0xEA, 0x00, 0xA0, // Write 10
+            0x3E, 0x00, 0xEA, 0x00, 0x60, 0x3E, 0x01, 0xEA, 0x00, 0x60, // Latch 10
+            0x3E, 0x14, 0xEA, 0x00, 0xA0, // Write 20
+            0xFA, 0x00, 0xA0, // Read latched 10
+            0x3E, 0x00, 0xEA, 0x00, 0x60, 0x3E, 0x01, 0xEA, 0x00, 0x60, // Latch 20
+            0xFA, 0x00, 0xA0, // Read latched 20
+        ];
+
+        let mut cpu = Cpu::frontend_load(make_cartridge(0x10, &program));
+
+        run_steps(&mut cpu, 17);
+
+        assert_eq!((cpu.frontend_pairs()[0] >> 8) as u8, 10);
+
+        run_steps(&mut cpu, 5);
+
+        assert_eq!((cpu.frontend_pairs()[0] >> 8) as u8, 20);
     }
 }
