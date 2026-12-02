@@ -1,5 +1,5 @@
 use std::io::Error;
-use ux::{u2, u5};
+use ux::{u2, u4, u5};
 
 #[derive(Debug)]
 enum Mbc {
@@ -9,6 +9,10 @@ enum Mbc {
         rom_bank: u5,
         bank: u2,
         mode: bool,
+    },
+    Mbc2 {
+        ram_enabled: bool,
+        rom_bank: u4,
     },
 }
 
@@ -81,6 +85,19 @@ impl Cartridge {
                     _ => unreachable!(),
                 }
             }
+            0x5..=0x6 => {
+                car.mbc = Mbc::Mbc2 {
+                    ram_enabled: false,
+                    rom_bank: u4::new(0x1),
+                };
+
+                if car.rom_size > 0x03 || car.ram_size != 0x00 {
+                    return Err(error());
+                }
+
+                car.ram = vec![0x0; 0x200];
+            }
+
             _ => return Err(error()),
         }
 
@@ -149,6 +166,26 @@ impl Cartridge {
                 }
                 _ => None,
             },
+            Mbc::Mbc2 {
+                ram_enabled,
+                rom_bank,
+            } => match addr {
+                0x0000..=0x3FFF => Some(self.data[addr as usize]),
+                0x4000..=0x7FFF => {
+                    let mask = (self.data.len() / 0x4000) - 1;
+                    let bank = u8::from(*rom_bank) as usize;
+                    let index = (bank & mask) * 0x4000 + (addr as usize - 0x4000);
+                    Some(self.data[index])
+                }
+                0xA000..=0xBFFF => {
+                    if !*ram_enabled || self.ram.is_empty() {
+                        return Some(0xFF);
+                    }
+                    let index = (addr & 0x01FF) as usize;
+                    Some(0xF0 | (self.ram[index] & 0x0F))
+                }
+                _ => None,
+            },
         }
     }
 
@@ -181,6 +218,25 @@ impl Cartridge {
                     self.ram[index] = byte;
                     Some(())
                 }
+                _ => None,
+            },
+            Mbc::Mbc2 {
+                ram_enabled,
+                rom_bank,
+            } => match addr {
+                0x0000..=0x3FFF if addr & 0x0100 == 0 => Some(*ram_enabled = byte & 0x0F == 0x0A),
+                0x0000..=0x3FFF if addr & 0x0100 != 0 => Some(
+                    *rom_bank = if byte & 0x0F != 0 {
+                        u4::new(byte & 0x0F)
+                    } else {
+                        u4::new(1)
+                    },
+                ),
+                0x4000..=0x7FFF => Some(()),
+                0xA000..=0xBFFF if *ram_enabled => {
+                    Some(self.ram[(addr & 0x01FF) as usize] = byte & 0x0F)
+                }
+                0xA000..=0xBFFF => Some(()),
                 _ => None,
             },
             _ => None,

@@ -280,23 +280,34 @@ impl Default for Controller {
 }
 impl Controller {
     pub fn save_battery_ram(&mut self) -> bool {
-        let Some(path) = self.save_path.as_ref() else { return true; };
+        let Some(path) = self.save_path.as_ref() else {
+            return true;
+        };
         let result = (|| -> std::io::Result<()> {
             // Write a sibling temporary file first, so a failed write cannot
             // truncate an existing save. Rename replaces it on macOS/Unix.
             let mut temp = path.as_os_str().to_os_string();
             temp.push(format!(".{}.tmp", std::process::id()));
             let temp = PathBuf::from(temp);
-            let temp_str = temp.to_str().ok_or_else(|| std::io::Error::new(
-                std::io::ErrorKind::InvalidInput, "Non-UTF-8 save path"))?;
-            let reservation = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+            let temp_str = temp.to_str().ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "Non-UTF-8 save path")
+            })?;
+            let reservation = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)?;
             drop(reservation);
             let result = (|| -> std::io::Result<()> {
                 self.cpu.frontend_bus().frontend_save_ram(temp_str)?;
-                std::fs::OpenOptions::new().write(true).open(&temp)?.sync_all()?;
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&temp)?
+                    .sync_all()?;
                 std::fs::rename(&temp, path)
             })();
-            if result.is_err() { let _ = std::fs::remove_file(&temp); }
+            if result.is_err() {
+                let _ = std::fs::remove_file(&temp);
+            }
             result
         })();
         match result {
@@ -311,7 +322,9 @@ impl Controller {
 
     pub fn load(&mut self, path: &Path) -> bool {
         self.running = false;
-        if !self.save_battery_ram() { return false; }
+        if !self.save_battery_ram() {
+            return false;
+        }
         let Some(path_str) = path.to_str() else {
             self.message = "ROM load failed: Non-UTF-8 ROM path".into();
             return false;
@@ -319,9 +332,11 @@ impl Controller {
         match Cartridge::load(path_str) {
             Ok(mut cart) => {
                 // The freshly loaded cartridge maps bank zero at $0147.
-                let save_path = if cart.read_byte(0x0147) == Some(0x03) {
+                let save_path = if matches!(cart.read_byte(0x0147), Some(0x03) | Some(0x06)) {
                     Some(path.with_extension("sav"))
-                } else { None };
+                } else {
+                    None
+                };
                 if let Some(save) = &save_path {
                     if save == path {
                         self.message = "ROM load failed: save path equals ROM path".into();
@@ -332,8 +347,8 @@ impl Controller {
                         return false;
                     };
                     match cart.load_ram(save_str) {
-                        Ok(()) => {},
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                         Err(e) => {
                             self.message = format!("ROM load failed: RAM load failed: {e}");
                             return false;
@@ -361,7 +376,9 @@ impl Controller {
     }
 
     pub fn close_rom(&mut self) -> bool {
-        if !self.save_battery_ram() { return false; }
+        if !self.save_battery_ram() {
+            return false;
+        }
         let speed = self.speed;
         *self = Self::default();
         self.set_speed(speed);
@@ -470,7 +487,9 @@ impl Controller {
         let mut used = 0;
         let mut instructions = 0u32;
         while self.running && used < budget {
-            if instructions % 128 == 0 && deadline.is_some_and(|d| std::time::Instant::now() >= d) { break; }
+            if instructions % 128 == 0 && deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                break;
+            }
             instructions = instructions.wrapping_add(1);
             // A sleeping CPU has not reached its next instruction yet.
             if self.cpu.frontend_status().2
@@ -560,10 +579,8 @@ mod tests {
         rom[0x147] = ctype;
         rom[0x149] = 2;
         // Enable RAM, then write $42 to $A000.
-        rom[0x100..0x10A].copy_from_slice(&[
-            0x3E, 0x0A, 0xEA, 0x00, 0x00,
-            0x3E, 0x42, 0xEA, 0x00, 0xA0,
-        ]);
+        rom[0x100..0x10A]
+            .copy_from_slice(&[0x3E, 0x0A, 0xEA, 0x00, 0x00, 0x3E, 0x42, 0xEA, 0x00, 0xA0]);
         std::fs::write(path, rom).unwrap();
     }
 
@@ -574,11 +591,15 @@ mod tests {
         battery_fixture(&path, 3);
         let mut core = Controller::default();
         assert!(core.load(&path), "{}", core.message);
-        for _ in 0..4 { core.step(); }
+        for _ in 0..4 {
+            core.step();
+        }
         assert_eq!(core.cpu.frontend_bus().read_byte(0xA000), Some(0x42));
         core.reset();
         assert_eq!(core.cpu.frontend_bus().read_byte(0xA000), Some(0xFF));
-        for _ in 0..2 { core.step(); }
+        for _ in 0..2 {
+            core.step();
+        }
         assert_eq!(core.cpu.frontend_bus().read_byte(0xA000), Some(0x42));
         assert!(core.close_rom());
         assert!(core.rom.is_none());
@@ -592,7 +613,9 @@ mod tests {
         battery_fixture(&path, 2);
         let mut core = Controller::default();
         assert!(core.load(&path));
-        for _ in 0..4 { core.step(); }
+        for _ in 0..4 {
+            core.step();
+        }
         assert!(core.close_rom());
         assert!(!path.with_extension("sav").exists());
     }
@@ -607,7 +630,9 @@ mod tests {
         std::fs::write(bad.with_extension("sav"), [1]).unwrap();
         let mut core = Controller::default();
         assert!(core.load(&path));
-        for _ in 0..4 { core.step(); }
+        for _ in 0..4 {
+            core.step();
+        }
         assert!(!core.load(&bad));
         assert_eq!(core.rom.as_deref(), Some(path.as_path()));
         assert_eq!(core.cpu.frontend_bus().read_byte(0xA000), Some(0x42));
@@ -621,7 +646,9 @@ mod tests {
         battery_fixture(&path, 3);
         let mut core = Controller::default();
         assert!(core.load(&path));
-        for _ in 0..4 { core.step(); }
+        for _ in 0..4 {
+            core.step();
+        }
         std::fs::create_dir(path.with_extension("sav")).unwrap();
         assert!(!core.close_rom());
         assert_eq!(core.rom.as_deref(), Some(path.as_path()));
