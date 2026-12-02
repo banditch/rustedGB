@@ -102,9 +102,7 @@ impl Session {
                 self.reset_measurement();
             }
             Action::Close => {
-                let speed = self.core.speed;
-                self.core = Controller::default();
-                self.core.set_speed(speed);
+                self.core.close_rom();
                 self.cycle_credit = 0.0;
                 self.reset_measurement();
             }
@@ -136,7 +134,17 @@ impl Session {
             }
             Action::Debug => self.debugger_open = true,
             Action::Input => self.input_open = true,
-            Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Action::Quit => {
+                if self.core.save_battery_state() {
+                    self.core.running = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                } else {
+                    rfd::MessageDialog::new()
+                        .set_title("Battery save failed")
+                        .set_description(&self.core.message)
+                        .show();
+                }
+            }
         }
     }
     fn update_root(&mut self, ctx: &egui::Context, fallback_menu: bool) {
@@ -252,12 +260,14 @@ impl Session {
                 if self.core.rom.is_none()
                     || (!self.core.running && self.core.message.starts_with("CPU error"))
                     || self.core.message.starts_with("ROM load failed")
+                    || self.core.message.starts_with("Battery save failed")
                 {
                     ui.painter().text(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
                         if self.core.rom.is_none()
                             && !self.core.message.starts_with("ROM load failed")
+                            && !self.core.message.starts_with("Battery save failed")
                         {
                             "Open ROM — ⌘O"
                         } else {
@@ -295,6 +305,17 @@ impl eframe::App for App {
         let fallback = self.fallback_menu();
         let (debugger_open, input_open) = {
             let mut session = self.session.lock().expect("frontend state poisoned");
+            if ctx.input(|i| i.viewport().close_requested()) {
+                if session.core.save_battery_state() {
+                    // Do not execute more instructions after the final save.
+                    return;
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                rfd::MessageDialog::new()
+                    .set_title("Battery save failed")
+                    .set_description(&session.core.message)
+                    .show();
+            }
             #[cfg(target_os = "macos")]
             if let Some(menu) = &self.native_menu { session.pending_actions.extend(menu.poll()); }
             session.update_root(ctx, fallback);
