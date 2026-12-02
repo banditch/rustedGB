@@ -2332,3 +2332,787 @@ mod rtc_integration_tests {
         assert_eq!((cpu.frontend_pairs()[0] >> 8) as u8, 20);
     }
 }
+
+mod mbc5_tests {
+    use super::*;
+    use std::io::ErrorKind;
+    use tempfile::tempdir;
+
+    // Helpers
+
+    fn make_rom(ctype: u8, rom_size: u8, ram_size: u8) -> Vec<u8> {
+        let banks = 2usize << rom_size;
+        let mut rom = vec![0; banks * 0x4000];
+
+        for bank in 0..banks {
+            let base = bank * 0x4000;
+
+            rom[base..base + 0x4000].fill(bank as u8);
+
+            // Store the ninth bank bit separately.
+            rom[base + 1] = (bank >> 8) as u8;
+        }
+
+        rom[0x0147] = ctype;
+        rom[0x0148] = rom_size;
+        rom[0x0149] = ram_size;
+
+        rom
+    }
+
+    fn load_rom(rom: &[u8]) -> Result<Cartridge, Error> {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("mbc5.gb");
+
+        std::fs::write(&path, rom).unwrap();
+
+        Cartridge::load(path.to_str().unwrap())
+    }
+
+    fn make_cartridge(rom_size: u8, ram_size: u8) -> Cartridge {
+        load_rom(&make_rom(0x1B, rom_size, ram_size)).unwrap()
+    }
+
+    fn select_rom_bank(car: &mut Cartridge, bank: u16) {
+        car.write_byte(0x2000, bank as u8);
+        car.write_byte(0x3000, (bank >> 8) as u8);
+    }
+
+    fn read_rom_bank(car: &Cartridge) -> u16 {
+        let low = car.read_byte(0x4000).unwrap() as u16;
+        let high = car.read_byte(0x4001).unwrap() as u16;
+
+        low | (high << 8)
+    }
+
+    // Header and initialization
+
+    #[test]
+    fn test_supported_cartridge_types() {
+        for (ctype, ram_size) in [
+            (0x19, 0x00),
+            (0x1A, 0x04),
+            (0x1B, 0x04),
+            (0x1C, 0x00),
+            (0x1D, 0x05),
+            (0x1E, 0x05),
+        ] {
+            let car = load_rom(&make_rom(ctype, 0x00, ram_size)).unwrap();
+
+            assert_eq!(car.ctype, ctype);
+            assert!(matches!(&car.mbc, Mbc::Mbc5 { .. }));
+        }
+    }
+
+    #[test]
+    fn test_initial_registers() {
+        let car = make_cartridge(0x00, 0x04);
+
+        match &car.mbc {
+            Mbc::Mbc5 {
+                ram_enabled,
+                rom_bank,
+                bank,
+                rumble,
+            } => {
+                assert!(!*ram_enabled);
+                assert_eq!(u16::from(*rom_bank), 1);
+                assert_eq!(u8::from(*bank), 0);
+                assert!(!*rumble);
+            }
+            _ => panic!("Expected MBC5"),
+        }
+    }
+
+    #[test]
+    fn test_supported_rom_sizes() {
+        for rom_size in 0x00..=0x08 {
+            let car = make_cartridge(rom_size, 0x02);
+
+            assert_eq!(car.data.len(), 32768usize << rom_size);
+        }
+    }
+
+    #[test]
+    fn test_reject_unsupported_rom_sizes() {
+        for rom_size in [0x09, 0x52, 0x53, 0x54, 0xFF] {
+            let mut rom = make_rom(0x1B, 0x00, 0x02);
+            rom[0x0148] = rom_size;
+
+            assert_eq!(load_rom(&rom).unwrap_err().kind(), ErrorKind::InvalidData);
+        }
+    }
+
+    #[test]
+    fn test_ram_size_validation() {
+        for ctype in 0x19..=0x1E {
+            for ram_size in [0, 1, 2, 3, 4, 5, 6, 0xFF] {
+                let valid = match ctype {
+                    0x19 | 0x1C => ram_size == 0,
+                    0x1A | 0x1B => (2..=5).contains(&ram_size),
+                    0x1D | 0x1E => [2, 3, 5].contains(&ram_size),
+                    _ => unreachable!(),
+                };
+
+                let result = load_rom(&make_rom(ctype, 0x00, ram_size));
+
+                assert_eq!(
+                    result.is_ok(),
+                    valid,
+                    "Type {ctype:#04X}, RAM size {ram_size:#04X}"
+                );
+
+                if !valid {
+                    assert_eq!(result.unwrap_err().kind(), ErrorKind::InvalidData);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_ram_allocation() {
+        for (ram_size, expected) in [
+            (0x02, 0x2000),
+            (0x03, 0x8000),
+            (0x04, 0x20000),
+            (0x05, 0x10000),
+        ] {
+            let car = make_cartridge(0x00, ram_size);
+
+            assert_eq!(car.ram.len(), expected);
+            assert_eq!(car.ram, vec![0; expected]);
+        }
+    }
+
+    #[test]
+    fn test_reject_incorrect_rom_length() {
+        let mut rom = make_rom(0x1B, 0x00, 0x02);
+
+        rom.pop();
+
+        assert_eq!(load_rom(&rom).unwrap_err().kind(), ErrorKind::InvalidData);
+
+        rom.push(0);
+        rom.push(0);
+
+        assert_eq!(load_rom(&rom).unwrap_err().kind(), ErrorKind::InvalidData);
+    }
+
+    // ROM banking
+
+    #[test]
+    fn test_initial_rom_mapping() {
+        let car = make_cartridge(0x08, 0x02);
+
+        assert_eq!(car.read_byte(0x0000), Some(0));
+        assert_eq!(car.read_byte(0x3FFF), Some(0));
+        assert_eq!(read_rom_bank(&car), 1);
+        assert_eq!(car.read_byte(0x7FFF), Some(1));
+    }
+
+    #[test]
+    fn test_fixed_rom_bank() {
+        let mut car = make_cartridge(0x08, 0x02);
+
+        for bank in 0u16..=511 {
+            select_rom_bank(&mut car, bank);
+
+            assert_eq!(car.read_byte(0x0000), Some(0));
+            assert_eq!(car.read_byte(0x0001), Some(0));
+            assert_eq!(car.read_byte(0x3FFF), Some(0));
+        }
+    }
+
+    #[test]
+    fn test_select_all_512_rom_banks() {
+        let mut car = make_cartridge(0x08, 0x02);
+
+        for bank in 0u16..=511 {
+            select_rom_bank(&mut car, bank);
+
+            assert_eq!(read_rom_bank(&car), bank, "Failed for ROM bank {bank}");
+
+            assert_eq!(car.read_byte(0x7FFF), Some(bank as u8));
+        }
+    }
+
+    #[test]
+    fn test_rom_bank_zero_is_selectable() {
+        let mut car = make_cartridge(0x08, 0x02);
+
+        select_rom_bank(&mut car, 511);
+        select_rom_bank(&mut car, 0);
+
+        assert_eq!(read_rom_bank(&car), 0);
+        assert_eq!(car.read_byte(0x7FFF), Some(0));
+    }
+
+    #[test]
+    fn test_rom_bank_low_preserves_high_bit() {
+        let mut car = make_cartridge(0x08, 0x02);
+
+        for high in [0u16, 0x100] {
+            select_rom_bank(&mut car, high | 0xFF);
+
+            for byte in 0u8..=255 {
+                car.write_byte(0x2000, byte);
+
+                assert_eq!(read_rom_bank(&car), high | byte as u16);
+            }
+        }
+    }
+
+    #[test]
+    fn test_rom_bank_high_preserves_low_byte() {
+        let mut car = make_cartridge(0x08, 0x02);
+
+        for low in [0u16, 0x42, 0xFF] {
+            select_rom_bank(&mut car, low);
+
+            for byte in 0u8..=255 {
+                car.write_byte(0x3000, byte);
+
+                assert_eq!(read_rom_bank(&car), low | (((byte & 0x01) as u16) << 8));
+            }
+        }
+    }
+
+    #[test]
+    fn test_rom_capacity_mask() {
+        for rom_size in 0x00..=0x08 {
+            let mut car = make_cartridge(rom_size, 0x02);
+            let mask = ((2usize << rom_size) - 1) as u16;
+
+            for bank in 0u16..=511 {
+                select_rom_bank(&mut car, bank);
+
+                assert_eq!(read_rom_bank(&car), bank & mask);
+            }
+        }
+    }
+
+    #[test]
+    fn test_rom_bank_offsets() {
+        let mut rom = make_rom(0x1B, 0x08, 0x02);
+
+        rom[0x0000] = 0xAB;
+        rom[0x3FFF] = 0xCD;
+
+        let base = 511 * 0x4000;
+
+        rom[base] = 0x12;
+        rom[base + 0x1234] = 0x34;
+        rom[base + 0x3FFF] = 0x56;
+
+        let mut car = load_rom(&rom).unwrap();
+
+        select_rom_bank(&mut car, 511);
+
+        assert_eq!(car.read_byte(0x0000), Some(0xAB));
+        assert_eq!(car.read_byte(0x3FFF), Some(0xCD));
+
+        assert_eq!(car.read_byte(0x4000), Some(0x12));
+        assert_eq!(car.read_byte(0x5234), Some(0x34));
+        assert_eq!(car.read_byte(0x7FFF), Some(0x56));
+    }
+
+    // RAM banking
+
+    #[test]
+    fn test_ram_enable_mask() {
+        let mut car = make_cartridge(0x00, 0x02);
+
+        for byte in 0u8..=255 {
+            car.write_byte(0x0000, byte);
+
+            let expected = if byte & 0x0F == 0x0A { 0x00 } else { 0xFF };
+
+            assert_eq!(car.read_byte(0xA000), Some(expected));
+        }
+    }
+
+    #[test]
+    fn test_ram_initially_disabled() {
+        let mut car = make_cartridge(0x00, 0x04);
+
+        for bank in 0u8..=15 {
+            car.write_byte(0x4000, bank);
+
+            assert_eq!(car.read_byte(0xA000), Some(0xFF));
+            assert_eq!(car.write_byte(0xA000, 0x42), Some(()));
+        }
+
+        assert_eq!(car.ram, vec![0; 0x20000]);
+    }
+
+    #[test]
+    fn test_ram_full_byte_storage() {
+        let mut car = make_cartridge(0x00, 0x02);
+
+        car.write_byte(0x0000, 0x0A);
+
+        for byte in 0u8..=255 {
+            car.write_byte(0xA000, byte);
+
+            assert_eq!(car.read_byte(0xA000), Some(byte));
+            assert_eq!(car.ram[0], byte);
+        }
+    }
+
+    #[test]
+    fn test_all_16_ram_banks() {
+        let mut car = make_cartridge(0x00, 0x04);
+
+        car.write_byte(0x0000, 0x0A);
+
+        for bank in 0u8..=15 {
+            car.write_byte(0x4000, bank);
+            car.write_byte(0xA000, 0x20 + bank);
+            car.write_byte(0xBFFF, 0x80 + bank);
+        }
+
+        for bank in 0u8..=15 {
+            car.write_byte(0x4000, bank);
+
+            assert_eq!(car.read_byte(0xA000), Some(0x20 + bank));
+
+            assert_eq!(car.read_byte(0xBFFF), Some(0x80 + bank));
+        }
+    }
+
+    #[test]
+    fn test_ram_bank_register_mask() {
+        let mut car = make_cartridge(0x00, 0x04);
+
+        for byte in 0u8..=255 {
+            car.write_byte(0x4000, byte);
+
+            match &car.mbc {
+                Mbc::Mbc5 { bank, rumble, .. } => {
+                    assert_eq!(u8::from(*bank), byte & 0x0F);
+                    assert!(!*rumble);
+                }
+                _ => panic!("Expected MBC5"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_ram_capacity_mask() {
+        for (ram_size, banks) in [(0x02, 1u8), (0x03, 4), (0x04, 16), (0x05, 8)] {
+            let mut car = make_cartridge(0x00, ram_size);
+
+            car.write_byte(0x0000, 0x0A);
+
+            for bank in 0..banks {
+                car.write_byte(0x4000, bank);
+                car.write_byte(0xA000, 0x40 + bank);
+            }
+
+            for bank in 0u8..=15 {
+                car.write_byte(0x4000, bank);
+
+                assert_eq!(car.read_byte(0xA000), Some(0x40 + (bank & (banks - 1))));
+            }
+        }
+    }
+
+    #[test]
+    fn test_ram_preserved_when_disabled() {
+        let mut car = make_cartridge(0x00, 0x04);
+
+        car.write_byte(0x0000, 0x0A);
+        car.write_byte(0x4000, 15);
+        car.write_byte(0xA000, 0xAB);
+
+        car.write_byte(0x0000, 0x00);
+
+        assert_eq!(car.read_byte(0xA000), Some(0xFF));
+
+        car.write_byte(0xA000, 0x42);
+        car.write_byte(0x0000, 0x0A);
+
+        assert_eq!(car.read_byte(0xA000), Some(0xAB));
+    }
+
+    #[test]
+    fn test_cartridges_without_ram() {
+        for ctype in [0x19, 0x1C] {
+            let mut car = load_rom(&make_rom(ctype, 0x00, 0x00)).unwrap();
+
+            car.write_byte(0x0000, 0x0A);
+
+            for bank in 0u8..=15 {
+                car.write_byte(0x4000, bank);
+
+                assert_eq!(car.read_byte(0xA000), Some(0xFF));
+                assert_eq!(car.write_byte(0xA000, 0x42), Some(()));
+            }
+
+            assert!(car.ram.is_empty());
+        }
+    }
+
+    // Rumble
+
+    #[test]
+    fn test_rumble_register_mask() {
+        for (ctype, ram_size) in [(0x1C, 0x00), (0x1D, 0x05), (0x1E, 0x05)] {
+            let mut car = load_rom(&make_rom(ctype, 0x00, ram_size)).unwrap();
+
+            for byte in 0u8..=255 {
+                car.write_byte(0x4000, byte);
+
+                match &car.mbc {
+                    Mbc::Mbc5 { bank, rumble, .. } => {
+                        assert_eq!(u8::from(*bank), byte & 0x07);
+
+                        assert_eq!(*rumble, byte & 0x08 != 0);
+                    }
+                    _ => panic!("Expected MBC5"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_rumble_does_not_change_ram_bank() {
+        let mut car = load_rom(&make_rom(0x1E, 0x00, 0x05)).unwrap();
+
+        car.write_byte(0x0000, 0x0A);
+
+        for bank in 0u8..=7 {
+            car.write_byte(0x4000, bank);
+            car.write_byte(0xA000, 0x40 + bank);
+        }
+
+        for bank in 0u8..=7 {
+            car.write_byte(0x4000, bank | 0x08);
+
+            assert_eq!(car.read_byte(0xA000), Some(0x40 + bank));
+
+            car.write_byte(0x4000, bank);
+
+            assert_eq!(car.read_byte(0xA000), Some(0x40 + bank));
+        }
+    }
+
+    #[test]
+    fn test_rumble_independent_of_ram_enable() {
+        let mut car = load_rom(&make_rom(0x1C, 0x00, 0x00)).unwrap();
+
+        car.write_byte(0x4000, 0x08);
+
+        assert!(matches!(
+            &car.mbc,
+            Mbc::Mbc5 {
+                ram_enabled: false,
+                rumble: true,
+                ..
+            }
+        ));
+
+        car.write_byte(0x4000, 0x00);
+
+        assert!(matches!(&car.mbc, Mbc::Mbc5 { rumble: false, .. }));
+    }
+
+    // Address mapping
+
+    #[test]
+    fn test_unused_register_writes() {
+        let mut car = make_cartridge(0x08, 0x04);
+
+        select_rom_bank(&mut car, 300);
+
+        car.write_byte(0x0000, 0x0A);
+        car.write_byte(0x4000, 15);
+        car.write_byte(0xA000, 0x42);
+
+        for addr in [0x6000, 0x6FFF, 0x7FFF] {
+            for byte in [0x00, 0x01, 0xFF] {
+                assert_eq!(car.write_byte(addr, byte), Some(()));
+
+                assert_eq!(read_rom_bank(&car), 300);
+                assert_eq!(car.read_byte(0xA000), Some(0x42));
+            }
+        }
+    }
+
+    #[test]
+    fn test_unmapped_addresses() {
+        let mut car = make_cartridge(0x00, 0x02);
+
+        for addr in [0x8000, 0x9FFF, 0xC000, 0xDFFF, 0xFE00, 0xFF00, 0xFFFF] {
+            assert_eq!(car.read_byte(addr), None);
+            assert_eq!(car.write_byte(addr, 0xFF), None);
+        }
+    }
+
+    #[test]
+    fn test_rom_immutability() {
+        let mut car = make_cartridge(0x01, 0x04);
+        let original = car.data.clone();
+
+        for addr in 0u16..=0x7FFF {
+            car.write_byte(addr, 0xFF);
+        }
+
+        assert_eq!(car.data, original);
+    }
+
+    // Persistence
+
+    #[test]
+    fn test_ram_persistence_roundtrip() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("mbc5.sav");
+
+        for (ctype, ram_size, banks) in [(0x1B, 0x04, 16u8), (0x1E, 0x05, 8u8)] {
+            let rom = make_rom(ctype, 0x00, ram_size);
+            let mut original = load_rom(&rom).unwrap();
+
+            original.write_byte(0x0000, 0x0A);
+
+            for bank in 0..banks {
+                original.write_byte(0x4000, bank);
+
+                for offset in 0u16..0x2000 {
+                    let value = (offset as u8).wrapping_add(bank * 13);
+
+                    original.write_byte(0xA000 + offset, value);
+                }
+            }
+
+            original.save_ram(path.to_str().unwrap()).unwrap();
+
+            assert_eq!(std::fs::read(&path).unwrap().len(), banks as usize * 0x2000);
+
+            let mut restored = load_rom(&rom).unwrap();
+
+            restored.load_ram(path.to_str().unwrap()).unwrap();
+
+            assert_eq!(restored.read_byte(0xA000), Some(0xFF));
+
+            restored.write_byte(0x0000, 0x0A);
+
+            for bank in 0..banks {
+                original.write_byte(0x4000, bank);
+                restored.write_byte(0x4000, bank);
+
+                for addr in 0xA000..=0xBFFF {
+                    assert_eq!(original.read_byte(addr), restored.read_byte(addr));
+                }
+            }
+
+            assert_eq!(original.ram, restored.ram);
+        }
+    }
+}
+mod mbc5_integration_tests {
+    use super::*;
+    use crate::{bus::Bus, cpu::Cpu};
+    use tempfile::tempdir;
+
+    // Helpers
+
+    fn make_cartridge(program: &[u8]) -> Cartridge {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("mbc5.gb");
+
+        let mut rom = vec![0; 0x800000];
+
+        for bank in 0..512 {
+            let base = bank * 0x4000;
+
+            rom[base..base + 0x4000].fill(bank as u8);
+            rom[base + 1] = (bank >> 8) as u8;
+        }
+
+        rom[0x0147] = 0x1B;
+        rom[0x0148] = 0x08;
+        rom[0x0149] = 0x04;
+
+        rom[0x0100..0x0100 + program.len()].copy_from_slice(program);
+
+        std::fs::write(&path, rom).unwrap();
+
+        Cartridge::load(path.to_str().unwrap()).unwrap()
+    }
+
+    fn make_bus() -> Bus {
+        let mut bus = Bus::default();
+
+        bus.install_cartridge(make_cartridge(&[]));
+
+        bus
+    }
+
+    fn run_steps(cpu: &mut Cpu, steps: usize) {
+        for _ in 0..steps {
+            cpu.frontend_step().unwrap();
+        }
+    }
+
+    // Bus integration
+
+    #[test]
+    fn test_bus_512_rom_banks() {
+        let mut bus = make_bus();
+
+        for bank in 0u16..=511 {
+            bus.write_byte(0x2000, bank as u8);
+            bus.write_byte(0x3000, (bank >> 8) as u8);
+
+            assert_eq!(bus.read_byte(0x4000), Some(bank as u8));
+
+            assert_eq!(bus.read_byte(0x4001), Some((bank >> 8) as u8));
+
+            assert_eq!(bus.read_byte(0x0000), Some(0));
+        }
+    }
+
+    #[test]
+    fn test_bus_16_ram_banks() {
+        let mut bus = make_bus();
+
+        bus.write_byte(0x0000, 0x0A);
+
+        for bank in 0u8..=15 {
+            bus.write_byte(0x4000, bank);
+            bus.write_byte(0xA000, 0x40 + bank);
+            bus.write_byte(0xBFFF, 0x80 + bank);
+        }
+
+        for bank in 0u8..=15 {
+            bus.write_byte(0x4000, bank);
+
+            assert_eq!(bus.read_byte(0xA000), Some(0x40 + bank));
+
+            assert_eq!(bus.read_byte(0xBFFF), Some(0x80 + bank));
+        }
+    }
+
+    #[test]
+    fn test_bus_ram_enable_and_disable() {
+        let mut bus = make_bus();
+
+        bus.write_byte(0x0000, 0x0A);
+        bus.write_byte(0x4000, 15);
+        bus.write_byte(0xA000, 0xAB);
+
+        bus.write_byte(0x0000, 0x00);
+
+        assert_eq!(bus.read_byte(0xA000), Some(0xFF));
+
+        bus.write_byte(0xA000, 0x42);
+        bus.write_byte(0x0000, 0x0A);
+
+        assert_eq!(bus.read_byte(0xA000), Some(0xAB));
+    }
+
+    #[test]
+    fn test_bus_rom_and_ram_banking_independence() {
+        let mut bus = make_bus();
+
+        bus.write_byte(0x0000, 0x0A);
+        bus.write_byte(0x4000, 15);
+        bus.write_byte(0xA000, 0xAB);
+
+        bus.write_byte(0xC000, 0x42);
+        bus.write_byte(0xFF80, 0x56);
+
+        for bank in 0u16..=511 {
+            bus.write_byte(0x2000, bank as u8);
+            bus.write_byte(0x3000, (bank >> 8) as u8);
+
+            assert_eq!(bus.read_byte(0x4000), Some(bank as u8));
+
+            assert_eq!(bus.read_byte(0x4001), Some((bank >> 8) as u8));
+
+            assert_eq!(bus.read_byte(0xA000), Some(0xAB));
+            assert_eq!(bus.read_byte(0xC000), Some(0x42));
+            assert_eq!(bus.read_byte(0xFF80), Some(0x56));
+        }
+    }
+
+    // CPU integration
+
+    #[test]
+    fn test_cpu_ninth_rom_bank_bit() {
+        let program = [
+            0x3E, 0x2C, // LD A, $2C
+            0xEA, 0x00, 0x20, // ROM bank low
+            0x3E, 0x01, // LD A, $01
+            0xEA, 0x00, 0x30, // ROM bank high
+            0xFA, 0x00, 0x40, // Read low bank marker
+        ];
+
+        let mut cpu = Cpu::frontend_load(make_cartridge(&program));
+
+        run_steps(&mut cpu, 5);
+
+        assert_eq!((cpu.frontend_pairs()[0] >> 8) as u8, 0x2C);
+
+        // Bank $12C = 300.
+        assert_eq!(cpu.frontend_bus().read_byte(0x4001), Some(1));
+    }
+
+    #[test]
+    fn test_cpu_clear_ninth_rom_bank_bit() {
+        let program = [
+            0x3E, 0x01, 0xEA, 0x00, 0x30, // Set high bit
+            0xFA, 0x01, 0x40, // Read high marker
+            0x3E, 0x00, 0xEA, 0x00, 0x30, // Clear high bit
+            0xFA, 0x01, 0x40, // Read high marker
+        ];
+
+        let mut cpu = Cpu::frontend_load(make_cartridge(&program));
+
+        run_steps(&mut cpu, 3);
+
+        assert_eq!((cpu.frontend_pairs()[0] >> 8) as u8, 1);
+
+        run_steps(&mut cpu, 3);
+
+        assert_eq!((cpu.frontend_pairs()[0] >> 8) as u8, 0);
+    }
+
+    #[test]
+    fn test_cpu_select_rom_bank_zero() {
+        let program = [
+            0x3E, 0x00, 0xEA, 0x00, 0x20, // Select bank 0
+            0xFA, 0x00, 0x40, // Read ROM bank 0
+        ];
+
+        let mut cpu = Cpu::frontend_load(make_cartridge(&program));
+
+        run_steps(&mut cpu, 3);
+
+        assert_eq!((cpu.frontend_pairs()[0] >> 8) as u8, 0);
+    }
+
+    #[test]
+    fn test_cpu_ram_bank_15() {
+        let program = [
+            0x3E, 0x0A, 0xEA, 0x00, 0x00, // Enable RAM
+            0x3E, 0x00, 0xEA, 0x00, 0x40, // Select RAM bank 0
+            0x3E, 0x42, 0xEA, 0x00, 0xA0, // Write bank 0
+            0x3E, 0x0F, 0xEA, 0x00, 0x40, // Select RAM bank 15
+            0x3E, 0xAB, 0xEA, 0x00, 0xA0, // Write bank 15
+            0xFA, 0x00, 0xA0, // Read bank 15
+            0x3E, 0x00, 0xEA, 0x00, 0x40, // Select RAM bank 0
+            0xFA, 0x00, 0xA0, // Read bank 0
+        ];
+
+        let mut cpu = Cpu::frontend_load(make_cartridge(&program));
+
+        run_steps(&mut cpu, 11);
+
+        assert_eq!((cpu.frontend_pairs()[0] >> 8) as u8, 0xAB);
+
+        run_steps(&mut cpu, 3);
+
+        assert_eq!((cpu.frontend_pairs()[0] >> 8) as u8, 0x42);
+    }
+}

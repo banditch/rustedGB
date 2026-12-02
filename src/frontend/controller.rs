@@ -255,6 +255,7 @@ pub struct Controller {
     pub display_dirty: bool,
     pub display_frame: [[u2; 160]; 144],
     save_path: Option<PathBuf>,
+    rtc_path: Option<PathBuf>,
     skip_breakpoint: Option<u16>,
     lcd_on: bool,
 }
@@ -273,48 +274,85 @@ impl Default for Controller {
             display_dirty: true,
             display_frame: [[u2::new(0); 160]; 144],
             save_path: None,
+            rtc_path: None,
             skip_breakpoint: None,
             lcd_on: false,
         }
     }
 }
+// Save each sidecar atomically on Unix/macOS. RAM and RTC are separate files.
+fn atomic_save(
+    path: &Path,
+    write: impl FnOnce(&str) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let temp = PathBuf::from(name);
+    let temp_str = temp.to_str().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "Non-UTF-8 save path")
+    })?;
+    let reservation = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    drop(reservation);
+    let result = (|| {
+        write(temp_str)?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&temp)?
+            .sync_all()?;
+        std::fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+fn load_sidecar(
+    rom: &Path,
+    path: &Path,
+    load: impl FnOnce(&str) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    if path == rom
+        || (path
+            .canonicalize()
+            .ok()
+            .is_some_and(|p| rom.canonicalize().ok() == Some(p)))
+    {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "Save path equals ROM path",
+        ));
+    }
+    let file = path
+        .to_str()
+        .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "Non-UTF-8 save path"))?;
+    match load(file) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(Error::new(e.kind(), format!("{}: {e}", path.display()))),
+        Ok(()) => Ok(()),
+    }
+}
+
 impl Controller {
-    pub fn save_battery_ram(&mut self) -> bool {
-        let Some(path) = self.save_path.as_ref() else {
-            return true;
-        };
+    pub fn save_battery_state(&mut self) -> bool {
         let result = (|| -> std::io::Result<()> {
-            // Write a sibling temporary file first, so a failed write cannot
-            // truncate an existing save. Rename replaces it on macOS/Unix.
-            let mut temp = path.as_os_str().to_os_string();
-            temp.push(format!(".{}.tmp", std::process::id()));
-            let temp = PathBuf::from(temp);
-            let temp_str = temp.to_str().ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, "Non-UTF-8 save path")
-            })?;
-            let reservation = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)?;
-            drop(reservation);
-            let result = (|| -> std::io::Result<()> {
-                self.cpu.frontend_bus().frontend_save_ram(temp_str)?;
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(&temp)?
-                    .sync_all()?;
-                std::fs::rename(&temp, path)
-            })();
-            if result.is_err() {
-                let _ = std::fs::remove_file(&temp);
+            if let Some(path) = self.save_path.as_ref() {
+                atomic_save(path, |temp| self.cpu.frontend_bus().frontend_save_ram(temp))?;
             }
-            result
+            if let Some(path) = self.rtc_path.as_ref() {
+                atomic_save(path, |temp| self.cpu.frontend_save_rtc(temp))?;
+            }
+            Ok(())
         })();
         match result {
             Ok(()) => true,
             Err(e) => {
                 self.running = false;
-                self.message = format!("RAM save failed: {e}");
+                self.message = format!("Battery save failed: {e}");
                 false
             }
         }
@@ -322,7 +360,7 @@ impl Controller {
 
     pub fn load(&mut self, path: &Path) -> bool {
         self.running = false;
-        if !self.save_battery_ram() {
+        if !self.save_battery_state() {
             return false;
         }
         let Some(path_str) = path.to_str() else {
@@ -332,31 +370,27 @@ impl Controller {
         match Cartridge::load(path_str) {
             Ok(mut cart) => {
                 // The freshly loaded cartridge maps bank zero at $0147.
-                let save_path = if matches!(cart.read_byte(0x0147), Some(0x03) | Some(0x06)) {
-                    Some(path.with_extension("sav"))
-                } else {
-                    None
-                };
-                if let Some(save) = &save_path {
-                    if save == path {
-                        self.message = "ROM load failed: save path equals ROM path".into();
-                        return false;
+                let ctype = cart.read_byte(0x0147);
+                let save_path = matches!(ctype, Some(0x03 | 0x06 | 0x10 | 0x13 | 0x1B | 0x1E))
+                    .then(|| path.with_extension("sav"));
+                let rtc_path =
+                    matches!(ctype, Some(0x0F | 0x10)).then(|| path.with_extension("rtc"));
+                let result = (|| -> std::io::Result<()> {
+                    if let Some(save) = &save_path {
+                        load_sidecar(path, save, |file| cart.load_ram(file))?;
                     }
-                    let Some(save_str) = save.to_str() else {
-                        self.message = "ROM load failed: Non-UTF-8 save path".into();
-                        return false;
-                    };
-                    match cart.load_ram(save_str) {
-                        Ok(()) => {}
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(e) => {
-                            self.message = format!("ROM load failed: RAM load failed: {e}");
-                            return false;
-                        }
+                    if let Some(rtc) = &rtc_path {
+                        load_sidecar(path, rtc, |file| cart.load_rtc(file))?;
                     }
+                    Ok(())
+                })();
+                if let Err(e) = result {
+                    self.message = format!("ROM load failed: {e}");
+                    return false;
                 }
                 self.cpu = Cpu::frontend_load(cart);
                 self.save_path = save_path;
+                self.rtc_path = rtc_path;
                 self.rom = Some(path.to_owned());
                 self.cycles = 0;
                 self.steps = 0;
@@ -376,7 +410,7 @@ impl Controller {
     }
 
     pub fn close_rom(&mut self) -> bool {
-        if !self.save_battery_ram() {
+        if !self.save_battery_state() {
             return false;
         }
         let speed = self.speed;
@@ -653,6 +687,117 @@ mod tests {
         assert!(!core.close_rom());
         assert_eq!(core.rom.as_deref(), Some(path.as_path()));
         assert_eq!(core.cpu.frontend_bus().read_byte(0xA000), Some(0x42));
+    }
+
+    fn rtc_fixture(path: &Path, ctype: u8) {
+        let mut rom = vec![0; 0x8000];
+        rom[0x147] = ctype;
+        rom[0x149] = if matches!(ctype, 0x10 | 0x12 | 0x13) {
+            2
+        } else {
+            0
+        };
+        // Enable, halt, select seconds, write 42, then latch.
+        let program = [
+            0x3E, 0x0A, 0xEA, 0x00, 0x00, 0x3E, 0x0C, 0xEA, 0x00, 0x40, 0x3E, 0x40, 0xEA, 0x00,
+            0xA0, 0x3E, 0x08, 0xEA, 0x00, 0x40, 0x3E, 42, 0xEA, 0x00, 0xA0, 0x3E, 0, 0xEA, 0x00,
+            0x60, 0x3E, 1, 0xEA, 0x00, 0x60,
+        ];
+        rom[0x100..0x100 + program.len()].copy_from_slice(&program);
+        std::fs::write(path, rom).unwrap();
+    }
+
+    #[test]
+    fn frontend_mbc3_sidecar_types() {
+        let dir = tempfile::tempdir().unwrap();
+        for (ctype, ram, rtc) in [
+            (0x0F, false, true),
+            (0x10, true, true),
+            (0x11, false, false),
+            (0x12, false, false),
+            (0x13, true, false),
+        ] {
+            let path = dir.path().join(format!("{ctype:02x}.gb"));
+            rtc_fixture(&path, ctype);
+            let mut core = Controller::default();
+            assert!(core.load(&path), "{}", core.message);
+            assert!(core.close_rom(), "{}", core.message);
+            assert_eq!(path.with_extension("sav").exists(), ram);
+            assert_eq!(path.with_extension("rtc").exists(), rtc);
+        }
+    }
+
+    #[test]
+    fn frontend_rtc_reset_and_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.gb");
+        rtc_fixture(&path, 0x0F);
+        let mut core = Controller::default();
+        assert!(core.load(&path));
+        for _ in 0..14 {
+            core.step();
+        }
+        assert_eq!(core.cpu.frontend_bus().read_byte(0xA000), Some(42));
+        core.reset();
+        assert_eq!(std::fs::read(path.with_extension("rtc")).unwrap()[0], 42);
+        assert!(core.close_rom());
+        assert!(core.load(&path));
+        // Enable, halt, select seconds, without writing new seconds.
+        for _ in 0..8 {
+            core.step();
+        }
+        assert_eq!(core.cpu.frontend_bus().read_byte(0xA000), Some(42));
+    }
+
+    #[test]
+    fn frontend_invalid_rtc_keeps_cartridge() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = dir.path().join("good.gb");
+        let bad = dir.path().join("bad.gb");
+        rtc_fixture(&good, 0x0F);
+        rtc_fixture(&bad, 0x10);
+        std::fs::write(bad.with_extension("rtc"), [1]).unwrap();
+        let mut core = Controller::default();
+        assert!(core.load(&good));
+        assert!(!core.load(&bad));
+        assert_eq!(core.rom.as_deref(), Some(good.as_path()));
+        assert_eq!(std::fs::read(bad.with_extension("rtc")).unwrap(), vec![1]);
+    }
+
+    #[test]
+    fn frontend_failed_rtc_save_keeps_cartridge() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.gb");
+        rtc_fixture(&path, 0x10);
+        let mut core = Controller::default();
+        assert!(core.load(&path));
+        for _ in 0..14 {
+            core.step();
+        }
+        std::fs::create_dir(path.with_extension("rtc")).unwrap();
+        assert!(!core.close_rom());
+        assert_eq!(core.rom.as_deref(), Some(path.as_path()));
+        assert_eq!(core.cpu.frontend_bus().read_byte(0xA000), Some(42));
+    }
+
+    #[test]
+    fn frontend_mbc3_battery_ram_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        for ctype in [0x10, 0x13] {
+            let path = dir.path().join(format!("{ctype:02x}.gb"));
+            battery_fixture(&path, ctype);
+            let mut core = Controller::default();
+            assert!(core.load(&path));
+            for _ in 0..4 {
+                core.step();
+            }
+            core.reset();
+            for _ in 0..2 {
+                core.step();
+            }
+            assert_eq!(core.cpu.frontend_bus().read_byte(0xA000), Some(0x42));
+            assert!(core.close_rom());
+        }
     }
 
     fn demo() -> Controller {

@@ -135,12 +135,12 @@ impl Session {
             Action::Debug => self.debugger_open = true,
             Action::Input => self.input_open = true,
             Action::Quit => {
-                if self.core.save_battery_ram() {
+                if self.core.save_battery_state() {
                     self.core.running = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 } else {
                     rfd::MessageDialog::new()
-                        .set_title("RAM save failed")
+                        .set_title("Battery save failed")
                         .set_description(&self.core.message)
                         .show();
                 }
@@ -260,14 +260,14 @@ impl Session {
                 if self.core.rom.is_none()
                     || (!self.core.running && self.core.message.starts_with("CPU error"))
                     || self.core.message.starts_with("ROM load failed")
-                    || self.core.message.starts_with("RAM save failed")
+                    || self.core.message.starts_with("Battery save failed")
                 {
                     ui.painter().text(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
                         if self.core.rom.is_none()
                             && !self.core.message.starts_with("ROM load failed")
-                            && !self.core.message.starts_with("RAM save failed")
+                            && !self.core.message.starts_with("Battery save failed")
                         {
                             "Open ROM — ⌘O"
                         } else {
@@ -306,13 +306,13 @@ impl eframe::App for App {
         let (debugger_open, input_open) = {
             let mut session = self.session.lock().expect("frontend state poisoned");
             if ctx.input(|i| i.viewport().close_requested()) {
-                if session.core.save_battery_ram() {
+                if session.core.save_battery_state() {
                     // Do not execute more instructions after the final save.
                     return;
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 rfd::MessageDialog::new()
-                    .set_title("RAM save failed")
+                    .set_title("Battery save failed")
                     .set_description(&session.core.message)
                     .show();
             }

@@ -1,5 +1,5 @@
 use std::io::Error;
-use ux::{u2, u4, u5, u7};
+use ux::{u2, u4, u5, u7, u9};
 
 mod rtc;
 
@@ -23,6 +23,12 @@ enum Mbc {
         rom_bank: u7,
         bank: u8,
         rtc: Option<RTCStr>,
+    },
+    Mbc5 {
+        ram_enabled: bool,
+        rom_bank: u9,
+        bank: u4,
+        rumble: bool,
     },
 }
 
@@ -136,6 +142,37 @@ impl Cartridge {
                     _ => (),
                 }
             }
+            0x19..=0x1E => {
+                car.mbc = Mbc::Mbc5 {
+                    ram_enabled: false,
+                    rom_bank: u9::new(0x1),
+                    bank: u4::new(0x0),
+                    rumble: false,
+                };
+
+                if car.rom_size > 0x08 {
+                    return Err(error());
+                }
+
+                match car.ctype {
+                    0x19 | 0x1C => {
+                        if car.ram_size != 0x00 {
+                            return Err(error());
+                        }
+                    }
+                    0x1A..=0x1B => {
+                        if !(0x02..=0x05).contains(&car.ram_size) {
+                            return Err(error());
+                        }
+                    }
+                    0x1D..=0x1E => {
+                        if ![0x02, 0x03, 0x05].contains(&car.ram_size) {
+                            return Err(error());
+                        }
+                    }
+                    _ => (),
+                }
+            }
             _ => return Err(error()),
         }
 
@@ -148,6 +185,8 @@ impl Cartridge {
         match car.ram_size {
             0x02 => car.ram = vec![0x0; 0x2000],
             0x03 => car.ram = vec![0x0; 0x8000],
+            0x04 => car.ram = vec![0x0; 0x20000],
+            0x05 => car.ram = vec![0x0; 0x10000],
             _ => (),
         }
 
@@ -260,6 +299,30 @@ impl Cartridge {
                 }
                 _ => None,
             },
+            Mbc::Mbc5 {
+                ram_enabled,
+                rom_bank,
+                bank,
+                ..
+            } => match addr {
+                0x0000..=0x3FFF => Some(self.data[addr as usize]),
+                0x4000..=0x7FFF => {
+                    let mask = (self.data.len() / 0x4000) - 1;
+                    let bank = u16::from(*rom_bank) as usize;
+                    Some(self.data[(bank & mask) * 0x4000 + (addr as usize - 0x4000)])
+                }
+                0xA000..=0xBFFF => {
+                    if !*ram_enabled || self.ram.is_empty() {
+                        return Some(0xFF);
+                    }
+                    let mask = (self.ram.len() / 0x2000) - 1;
+                    Some(
+                        self.ram
+                            [(u8::from(*bank) as usize & mask) * 0x2000 + (addr as usize - 0xA000)],
+                    )
+                }
+                _ => None,
+            },
         }
     }
 
@@ -360,6 +423,45 @@ impl Cartridge {
                 }
                 _ => None,
             },
+            Mbc::Mbc5 {
+                ram_enabled,
+                rom_bank,
+                bank,
+                rumble,
+            } => match addr {
+                0x0000..=0x1FFF => Some(*ram_enabled = byte & 0x0F == 0x0A),
+                0x2000..=0x2FFF => {
+                    Some(*rom_bank = u9::new(u16::from(*rom_bank) & 0x100 | byte as u16))
+                }
+                0x3000..=0x3FFF => Some(
+                    *rom_bank = u9::new(u16::from(*rom_bank) & 0x0FF | ((byte & 0x01) as u16) << 8),
+                ),
+                0x4000..=0x5FFF => {
+                    if (0x1C..=0x1E).contains(&self.ctype) {
+                        *bank = u4::new(byte & 0x07);
+                        *rumble = byte & 0x08 != 0;
+                    } else {
+                        *bank = u4::new(byte & 0x0F);
+                    }
+
+                    Some(())
+                }
+                0x6000..=0x7FFF => Some(()),
+                0xA000..=0xBFFF => {
+                    if !*ram_enabled || self.ram.is_empty() {
+                        return Some(());
+                    }
+
+                    let mask = (self.ram.len() / 0x2000) - 1;
+                    let index =
+                        (u8::from(*bank) as usize & mask) * 0x2000 + (addr as usize - 0xA000);
+
+                    self.ram[index] = byte;
+
+                    Some(())
+                }
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -404,5 +506,5 @@ impl Cartridge {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/cpu/cartridge.rs"]
+#[path = "../../tests/unit/cpu/cartridge.rs"]
 mod cartridge;
