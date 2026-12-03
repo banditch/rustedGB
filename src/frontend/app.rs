@@ -10,10 +10,14 @@ use std::{sync::{Arc, Mutex}, time::{Duration, Instant}};
 fn debugger_id() -> egui::ViewportId { egui::ViewportId::from_hash_of("rustedgb-debugger") }
 fn joypad_id() -> egui::ViewportId { egui::ViewportId::from_hash_of("rustedgb-joypad") }
 
+fn serial_id() -> egui::ViewportId { egui::ViewportId::from_hash_of("rustedgb-serial") }
+
 struct Session {
     core: Controller,
     debugger_open: bool,
     input_open: bool,
+    serial_open: bool,
+    serial_console: super::serial_console::SerialConsole,
     panels: DebuggerPanels,
     texture: TextureHandle,
     last_update: Instant,
@@ -53,6 +57,8 @@ impl App {
             core,
             debugger_open: false,
             input_open: false,
+            serial_open: false,
+            serial_console: super::serial_console::SerialConsole::default(),
             panels: DebuggerPanels::default(),
             texture,
             last_update: Instant::now(),
@@ -86,6 +92,7 @@ impl Session {
     fn action(&mut self, action: Action, ctx: &egui::Context) {
         if self.debugger_open { ctx.request_repaint_of(debugger_id()); }
         if self.input_open { ctx.request_repaint_of(joypad_id()); }
+        if self.serial_open { ctx.request_repaint_of(serial_id()); }
         match action {
             Action::Open => {
                 self.core.pause();
@@ -134,6 +141,7 @@ impl Session {
             }
             Action::Debug => self.debugger_open = true,
             Action::Input => self.input_open = true,
+            Action::Serial => self.serial_open = true,
             Action::Quit => {
                 if self.core.save_battery_state() {
                     self.core.running = false;
@@ -228,6 +236,7 @@ impl Session {
                         ("Reset", Action::Reset),
                         ("Debugger", Action::Debug),
                         ("Joypad", Action::Input),
+                        ("Serial", Action::Serial),
                     ] {
                         if ui.button(title).clicked() {
                             self.action(action, ctx);
@@ -280,6 +289,7 @@ impl Session {
             });
         let state_changed = changed || was_running != self.core.running || was_stopped != self.core.cpu.frontend_status().2;
         if self.debugger_open && state_changed { ctx.request_repaint_of(debugger_id()); }
+        if self.serial_open && state_changed { ctx.request_repaint_of(serial_id()); }
         let regs = (self.core.cpu.frontend_bus().read_byte(0xFF00).unwrap_or(0xFF),
                     self.core.cpu.frontend_bus().read_byte(0xFF0F).unwrap_or(0xFF));
         // P1 and IF may change continuously in some ROMs. Sample these at a
@@ -303,7 +313,7 @@ impl Session {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let fallback = self.fallback_menu();
-        let (debugger_open, input_open) = {
+        let (debugger_open, input_open, serial_open) = {
             let mut session = self.session.lock().expect("frontend state poisoned");
             if ctx.input(|i| i.viewport().close_requested()) {
                 if session.core.save_battery_state() {
@@ -319,7 +329,7 @@ impl eframe::App for App {
             #[cfg(target_os = "macos")]
             if let Some(menu) = &self.native_menu { session.pending_actions.extend(menu.poll()); }
             session.update_root(ctx, fallback);
-            (session.debugger_open, session.input_open)
+            (session.debugger_open, session.input_open, session.serial_open)
         }; // Release before registering any callback, including embedded fallback.
         if debugger_open {
             let shared = Arc::clone(&self.session);
@@ -342,6 +352,30 @@ impl eframe::App for App {
                     if session.core.running && !session.core.cpu.frontend_status().2 {
                         let focused = ctx.input(|i| i.focused || i.raw.viewports.values().any(|v| v.focused == Some(true)));
                         ctx.request_repaint_after(Duration::from_millis(if focused { 50 } else { 200 }));
+                    }
+                });
+        }
+        if serial_open {
+            let shared = Arc::clone(&self.session);
+            ctx.show_viewport_deferred(serial_id(), egui::ViewportBuilder::default()
+                .with_title("rustedGB — Serial Console").with_inner_size([680.0,420.0]).with_min_inner_size([380.0,240.0]),
+                move |ctx, _class| {
+                    let mut session = shared.lock().expect("frontend state poisoned");
+                    if ctx.input(|i| i.viewport().close_requested()) {
+                        session.serial_open = false;
+                        ctx.request_repaint_of(egui::ViewportId::ROOT);
+                        return;
+                    }
+                    let Session { serial_console, core, .. } = &mut *session;
+                    serial_console.show(ctx, core);
+                    if fallback {
+                        if let Some(action) = super::menu::execution_shortcut(ctx) {
+                            session.pending_actions.push(action);
+                            ctx.request_repaint_of(egui::ViewportId::ROOT);
+                        }
+                    }
+                    if session.core.running && !session.core.cpu.frontend_status().2 {
+                        ctx.request_repaint_after(Duration::from_millis(100));
                     }
                 });
         }

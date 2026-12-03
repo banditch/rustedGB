@@ -286,6 +286,7 @@ fn bus_with_rom(rom: Vec<u8>) -> Bus {
         timer: TimerData::default(),
         dma: DirectMemoryAccess::default(),
         joy: Joypad::default(),
+        serial: Serial::default(),
     }
 }
 

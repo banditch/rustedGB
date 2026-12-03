@@ -3487,7 +3487,7 @@ fn test_ld_a16_sp_memory_errors() {
     use std::io::ErrorKind;
     use ux::u3;
 
-    for destination in [0xFEA0u16, 0xFE9F, 0xFF00] {
+    for destination in [0xFEA0u16, 0xFE9F] {
         let mut cpu = Cpu::default();
 
         cpu.pc = 0xC100;

@@ -85,6 +85,7 @@ impl DebuggerPanels {
                     ("Pause · ⌘6", Action::Pause),
                     ("Reset · ⌘9", Action::Reset),
                     ("Joypad · ⌘J", Action::Input),
+                    ("Serial · ⌘L", Action::Serial),
                 ] {
                     if ui.button(title).clicked() {
                         action = Some(cmd);

@@ -10,6 +10,7 @@ pub enum Action {
     Speed(f64),
     Debug,
     Input,
+    Serial,
     Quit,
 }
 
@@ -70,6 +71,7 @@ mod native {
                     vec![
                         ("Show Debugger", Action::Debug, Some(Code::KeyD)),
                         ("Show Joypad", Action::Input, Some(Code::KeyJ)),
+                        ("Show Serial Console", Action::Serial, Some(Code::KeyL)),
                         ("Step Instruction", Action::Step, Some(Code::Digit7)),
                         ("Step Frame", Action::StepFrame, Some(Code::Digit8)),
                     ],
@@ -112,6 +114,7 @@ pub fn execution_shortcut(ctx: &eframe::egui::Context) -> Option<Action> {
     use eframe::egui::{Key, Modifiers};
     for (key, action) in [
         (Key::J, Action::Input),
+        (Key::L, Action::Serial),
         (Key::Num5, Action::Run),
         (Key::Num6, Action::Pause),
         (Key::Num7, Action::Step),

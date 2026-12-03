@@ -3,6 +3,7 @@ use crate::{
         dma::DirectMemoryAccess,
         joy::{Button, Joypad},
         ppu::PixelProcessingUnit,
+        serial::Serial,
         timer::TimerData,
     },
     cartridge::Cartridge,
@@ -11,6 +12,7 @@ use crate::{
 pub mod dma;
 pub mod joy;
 mod ppu;
+mod serial;
 mod timer;
 
 const REGIONS: [(u16, u16); 10] = [
@@ -37,6 +39,7 @@ pub struct Bus {
     pub timer: TimerData,
     pub dma: DirectMemoryAccess,
     joy: Joypad,
+    pub serial: Serial,
 }
 
 impl Default for Bus {
@@ -51,6 +54,7 @@ impl Default for Bus {
             timer: TimerData::default(),
             dma: DirectMemoryAccess::default(),
             joy: Joypad::default(),
+            serial: Serial::default(),
         }
     }
 }
@@ -67,6 +71,7 @@ impl Bus {
             (0xFEA0, 0xFEFF) => None,                     // UNUSABLE,
             (0xFF00, 0xFF7F) => match addr {
                 0xFF00 => Some(self.joy.read()),
+                0xFF01..=0xFF02 => self.serial.read_byte(addr),
                 0xFF04 => Some((self.timer.div >> 8) as u8),
                 0xFF05 => Some(self.timer.tima.0),
                 0xFF06 => Some(self.timer.tma),
@@ -105,6 +110,7 @@ impl Bus {
                 0xFF00 => Some(if self.joy.write(byte) {
                     self.ifreg |= 0x10
                 }),
+                0xFF01..=0xFF02 => self.serial.write_byte(addr, byte),
                 0xFF04..=0xFF07 => Some(self.timer.write(addr, byte)),
                 0xFF0F => Some(self.ifreg = byte),
                 0xFF40 => Some(if self.ppu.set_lcdc(byte) {
