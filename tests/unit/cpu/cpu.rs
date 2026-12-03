@@ -445,17 +445,18 @@ fn test_step_di_cancels_delayed_ei_with_pending_interrupt() {
 }
 
 #[test]
-fn test_step_propagates_interrupt_stack_error() {
+fn test_step_services_interrupt_with_ignored_stack_write() {
     let mut cpu = Cpu::default();
     cpu.pc = 0xC123;
-    cpu.sp = 0xFEA1; // First push write targets unsupported OAM at 0xFE00.
+    cpu.sp = 0xFEA1; // First push write targets unusable memory at 0xFEA0.
     cpu.ime.0 = true;
     assert_eq!(cpu.bus.write_byte(0xFFFF, 0b0000_0001), Some(()));
     assert_eq!(cpu.bus.write_byte(0xFF0F, 0b0000_0001), Some(()));
 
-    assert_eq!(cpu.step().unwrap_err().kind(), ErrorKind::Unsupported);
-    assert_eq!(cpu.pc, 0xC123);
-    assert_eq!(cpu.sp, 0xFEA0);
+    assert_eq!(cpu.step().unwrap(), 20);
+    assert_eq!(cpu.pc, 0x0040);
+    assert_eq!(cpu.sp, 0xFE9F);
+    assert_eq!(cpu.bus.read_byte(0xFE9F), Some(0x23));
     assert!(!cpu.ime.0);
 }
 

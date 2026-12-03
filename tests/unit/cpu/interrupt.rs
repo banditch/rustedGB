@@ -146,7 +146,7 @@ fn test_service_all_interrupts() {
 }
 
 #[test]
-fn test_service_first_stack_write_error() {
+fn test_service_first_stack_write_ignored() {
     let mut cpu = Cpu::default();
 
     cpu.pc = 0xC123;
@@ -158,32 +158,30 @@ fn test_service_first_stack_write_error() {
     assert_eq!(cpu.bus.write_byte(0xFF0F, 0b0001_1111), Some(()));
 
     // The first push targets 0xFEA0, which is unusable memory.
-    assert_eq!(cpu.bus.write_byte(0xFEA0, 0xC1), None);
+    assert_eq!(cpu.bus.write_byte(0xFEA0, 0xC1), Some(()));
 
-    assert_eq!(
-        cpu.service(IntType::VBlank).unwrap_err().kind(),
-        std::io::ErrorKind::Unsupported
-    );
+    assert!(cpu.service(IntType::VBlank).is_ok());
 
-    // SP was decremented before the failed first write.
-    assert_eq!(cpu.sp, 0xFEA0);
+    // Both stack decrements occur.
+    assert_eq!(cpu.sp, 0xFE9F);
+    assert_eq!(cpu.bus.read_byte(0xFE9F), Some(0x23));
 
-    // PC was not redirected.
-    assert_eq!(cpu.pc, 0xC123);
+    // PC is redirected.
+    assert_eq!(cpu.pc, 0x0040);
 
     // IME was disabled at the beginning.
     assert!(!cpu.ime.0);
     assert!(!cpu.ime.1);
 
-    // IF was already updated before the failure.
+    // IF request is cleared.
     assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b0001_1110));
 
-    // Service did not reach the HALT reset.
-    assert!(cpu.halted);
+    // HALT is cleared.
+    assert!(!cpu.halted);
 }
 
 #[test]
-fn test_service_second_stack_write_error() {
+fn test_service_second_stack_write_ignored() {
     let mut cpu = Cpu::default();
 
     cpu.pc = 0xC123;
@@ -196,25 +194,23 @@ fn test_service_second_stack_write_error() {
     // The high byte can be written to HRAM at 0xFF80.
     // The low byte would be written to unmapped I/O at 0xFF7F.
     assert_eq!(cpu.bus.read_byte(0xFF80), Some(0x00));
-    assert_eq!(cpu.bus.write_byte(0xFF7F, 0x23), None);
+    assert_eq!(cpu.bus.write_byte(0xFF7F, 0x23), Some(()));
 
-    assert_eq!(
-        cpu.service(IntType::Timer).unwrap_err().kind(),
-        std::io::ErrorKind::Unsupported
-    );
+    assert!(cpu.service(IntType::Timer).is_ok());
 
     // Both decrements happened.
     assert_eq!(cpu.sp, 0xFF7F);
 
-    // High byte of PC was written successfully before the error.
+    // High byte of PC was written successfully during service.
     assert_eq!(cpu.bus.read_byte(0xFF80), Some(0xC1));
 
-    // PC was not redirected after the error.
-    assert_eq!(cpu.pc, 0xC123);
+    // PC is redirected.
+    assert_eq!(cpu.pc, 0x0050);
+    assert_eq!(cpu.bus.read_byte(0xFF7F), Some(0xFF));
     assert!(!cpu.ime.0);
     assert!(!cpu.ime.1);
 
-    // Timer request was cleared before the error.
+    // Timer request was cleared during service.
     assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b0001_1011));
 }
 
@@ -313,7 +309,7 @@ fn test_handle_services_highest_priority() {
 }
 
 #[test]
-fn test_handle_propagates_service_error() {
+fn test_handle_services_interrupt_with_ignored_stack_write() {
     let mut cpu = Cpu::default();
 
     cpu.pc = 0xC123;
@@ -324,11 +320,12 @@ fn test_handle_propagates_service_error() {
     assert_eq!(cpu.bus.write_byte(0xFF0F, 0b0000_0001), Some(()));
 
     // The first stack write attempts unusable memory at 0xFEA0.
-    assert_eq!(cpu.bus.write_byte(0xFEA0, 0xC1), None);
-    assert_eq!(cpu.handle().unwrap_err().kind(), ErrorKind::Unsupported);
+    assert_eq!(cpu.bus.write_byte(0xFEA0, 0xC1), Some(()));
+    assert!(cpu.handle().unwrap());
 
-    assert_eq!(cpu.pc, 0xC123);
-    assert_eq!(cpu.sp, 0xFEA0);
+    assert_eq!(cpu.pc, 0x0040);
+    assert_eq!(cpu.sp, 0xFE9F);
+    assert_eq!(cpu.bus.read_byte(0xFE9F), Some(0x23));
     assert!(!cpu.ime.0);
     assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0x00));
 }

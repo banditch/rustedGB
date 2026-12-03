@@ -1,5 +1,6 @@
 use crate::{
     bus::{
+        apu::Apu,
         dma::DirectMemoryAccess,
         joy::{Button, Joypad},
         ppu::PixelProcessingUnit,
@@ -9,6 +10,7 @@ use crate::{
     cartridge::Cartridge,
 };
 
+mod apu;
 pub mod dma;
 pub mod joy;
 mod ppu;
@@ -40,6 +42,7 @@ pub struct Bus {
     pub dma: DirectMemoryAccess,
     joy: Joypad,
     pub serial: Serial,
+    pub apu: Apu,
 }
 
 impl Default for Bus {
@@ -55,6 +58,7 @@ impl Default for Bus {
             dma: DirectMemoryAccess::default(),
             joy: Joypad::default(),
             serial: Serial::default(),
+            apu: Apu::default(),
         }
     }
 }
@@ -77,6 +81,7 @@ impl Bus {
                 0xFF06 => Some(self.timer.tma),
                 0xFF07 => Some(self.timer.tac | 0xF8),
                 0xFF0F => Some(self.ifreg),
+                0xFF10..=0xFF3F => self.apu.read_byte(addr),
                 0xFF40 => Some(self.ppu.lcdc),
                 0xFF41 => Some(self.ppu.stat | 0x80),
                 0xFF42 => Some(self.ppu.scy),
@@ -89,7 +94,7 @@ impl Bus {
                 0xFF49 => Some(self.ppu.obp1),
                 0xFF4A => Some(self.ppu.wy),
                 0xFF4B => Some(self.ppu.wx),
-                _ => None,
+                _ => Some(0xFF),
             }, // IO REG,
             (0xFF80, 0xFFFE) => Some(self.hram[(addr - 0xFF80) as usize]), // HRAM
             (0xFFFF, 0xFFFF) => Some(self.iereg),         // INTERRUPT ENABLE,
@@ -105,7 +110,7 @@ impl Bus {
             (0xC000, 0xDFFF) => Some(self.wram[(addr - 0xC000) as usize] = byte), // WRAM
             (0xE000, 0xFDFF) => Some(self.wram[(addr - 0xE000) as usize] = byte), // WRAM ECHO,
             (0xFE00, 0xFE9F) => Some(self.ppu.oam[(addr - 0xFE00) as usize] = byte), // OAM,
-            (0xFEA0, 0xFEFF) => None,                            // UNUSABLE,
+            (0xFEA0, 0xFEFF) => Some(()),                        // UNUSABLE,
             (0xFF00, 0xFF7F) => match addr {
                 0xFF00 => Some(if self.joy.write(byte) {
                     self.ifreg |= 0x10
@@ -113,6 +118,7 @@ impl Bus {
                 0xFF01..=0xFF02 => self.serial.write_byte(addr, byte),
                 0xFF04..=0xFF07 => Some(self.timer.write(addr, byte)),
                 0xFF0F => Some(self.ifreg = byte),
+                0xFF10..=0xFF3F => self.apu.write_byte(addr, byte),
                 0xFF40 => Some(if self.ppu.set_lcdc(byte) {
                     self.ifreg |= 0x02
                 }),
@@ -137,7 +143,7 @@ impl Bus {
                 0xFF49 => Some(self.ppu.obp1 = byte),
                 0xFF4A => Some(self.ppu.wy = byte),
                 0xFF4B => Some(self.ppu.wx = byte),
-                _ => None,
+                _ => Some(()),
             }, // IO REG,
             (0xFF80, 0xFFFE) => Some(self.hram[(addr - 0xFF80) as usize] = byte), // HRAM
             (0xFFFF, 0xFFFF) => Some(self.iereg = byte),         // INTERRUPT ENABLE,

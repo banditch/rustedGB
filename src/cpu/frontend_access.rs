@@ -39,6 +39,9 @@ impl Cpu {
     pub(crate) fn frontend_take_serial_output(&mut self) -> Vec<u8> {
         self.bus.serial.take_output()
     }
+    pub(crate) fn frontend_take_audio(&mut self) -> Vec<f32> {
+        self.bus.apu.take_samples()
+    }
     pub(crate) fn frontend_frame_ready(&mut self) -> bool {
         self.bus.ppu.take_frame_ready()
     }

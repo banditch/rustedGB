@@ -135,7 +135,7 @@ fn test_ld_memory_read_error() {
 }
 
 #[test]
-fn test_ld_memory_write_error() {
+fn test_ld_memory_ignored_write() {
     use ux::u3;
 
     let mut cpu = Cpu::default();
@@ -146,10 +146,9 @@ fn test_ld_memory_write_error() {
     // LD (HL),B
     let opcode = 0x70;
 
-    assert_eq!(
-        load_register(&mut cpu, &opcode).unwrap_err().kind(),
-        ErrorKind::InvalidData
-    );
+    assert!(load_register(&mut cpu, &opcode).is_ok());
+    assert_eq!(cpu.bus.read_byte(0xFEA0), None);
+    assert_eq!(cpu.reg.get_pair(u3::new(6)), 0xFEA0);
 }
 
 fn expected_alu(opcode: u8, a: u8, src: u8, carry_in: bool) -> (u8, u8) {
@@ -477,7 +476,7 @@ fn test_immediate_load_fetch_error() {
 }
 
 #[test]
-fn test_immediate_load_memory_write_error() {
+fn test_immediate_load_ignored_write() {
     use ux::u3;
 
     let mut cpu = Cpu::default();
@@ -487,11 +486,12 @@ fn test_immediate_load_memory_write_error() {
     cpu.bus.write_byte(0xC000, 0x36); // LD (HL),d8
     cpu.bus.write_byte(0xC001, 0xAB);
 
-    // The FEA0-FEFF region is not mapped.
+    // Writes to FEA0-FEFF are ignored.
     cpu.reg.set_pair(u3::new(6), 0xFEA0);
     cpu.reg.set_reg(u3::new(1), 0xB0);
 
-    assert_eq!(cpu.step().unwrap_err().kind(), ErrorKind::InvalidData);
+    assert!(cpu.step().is_ok());
+    assert_eq!(cpu.bus.read_byte(0xFEA0), None);
 
     // Both instruction bytes were fetched successfully.
     assert_eq!(cpu.pc, 0xC002);
@@ -688,7 +688,7 @@ fn test_inc_dec_hl_read_errors() {
 }
 
 #[test]
-fn test_inc_dec_hl_write_errors() {
+fn test_inc_dec_hl_rom_writes_ignored() {
     use ux::u3;
 
     for opcode in [0x34u8, 0x35] {
@@ -705,11 +705,7 @@ fn test_inc_dec_hl_write_errors() {
             .read_byte(0x0000)
             .expect("Cartridge ROM should be readable");
 
-        assert_eq!(
-            cpu.step().unwrap_err().kind(),
-            ErrorKind::InvalidData,
-            "Opcode {opcode:#04X}"
-        );
+        assert!(cpu.step().is_ok(), "Opcode {opcode:#04X}");
 
         // ROM data must remain unchanged.
         assert_eq!(cpu.bus.read_byte(0x0000), Some(before));
@@ -1263,7 +1259,7 @@ fn test_indirect_load_hl_wrapping() {
 }
 
 #[test]
-fn test_indirect_load_memory_errors() {
+fn test_indirect_load_unusable_memory() {
     use ux::u3;
 
     for opcode in [0x02u8, 0x0A, 0x12, 0x1A, 0x22, 0x2A, 0x32, 0x3A] {
@@ -1285,11 +1281,12 @@ fn test_indirect_load_memory_errors() {
         cpu.pc = 0xC000;
         cpu.bus.write_byte(0xC000, opcode);
 
-        assert_eq!(
-            cpu.step().unwrap_err().kind(),
-            ErrorKind::Unsupported,
-            "Wrong error for opcode {opcode:#04X}"
-        );
+        if opcode & 0x08 != 0 {
+            assert_eq!(cpu.step().unwrap_err().kind(), ErrorKind::Unsupported);
+        } else {
+            assert!(cpu.step().is_ok());
+            assert_eq!(cpu.bus.read_byte(0xFEA0), None);
+        }
 
         // A must remain unchanged on failed reads.
         assert_eq!(cpu.reg.get_reg(u3::new(0)), 0x42);
@@ -1317,7 +1314,7 @@ fn test_indirect_load_memory_errors() {
 }
 
 #[test]
-fn test_indirect_load_rom_write_error() {
+fn test_indirect_load_rom_write_ignored() {
     use ux::u3;
 
     let mut cpu = Cpu::default();
@@ -1333,7 +1330,7 @@ fn test_indirect_load_rom_write_error() {
     cpu.pc = 0xC000;
     cpu.bus.write_byte(0xC000, 0x02); // LD (BC),A
 
-    assert_eq!(cpu.step().unwrap_err().kind(), ErrorKind::Unsupported);
+    assert!(cpu.step().is_ok());
 
     // The ROM must remain unchanged.
     assert_eq!(cpu.bus.read_byte(0x0000), Some(before));
@@ -2025,11 +2022,10 @@ fn test_stack_roundtrip() {
 }
 
 #[test]
-fn test_push_memory_errors() {
-    use std::io::ErrorKind;
+fn test_push_ignored_stack_writes() {
     use ux::u3;
 
-    // The first stack write fails at 0xFEA0 (unmapped area).
+    // The first stack write is ignored at 0xFEA0.
     {
         let mut cpu = Cpu::default();
 
@@ -2039,15 +2035,14 @@ fn test_push_memory_errors() {
 
         assert_eq!(cpu.bus.write_byte(0xC100, 0xC5), Some(()));
 
-        let error = cpu.step().unwrap_err();
-
-        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        assert!(cpu.step().is_ok());
         assert_eq!(cpu.pc, 0xC101);
-        assert_eq!(cpu.sp, 0xFEA0);
+        assert_eq!(cpu.sp, 0xFE9F);
+        assert_eq!(cpu.bus.read_byte(0xFE9F), Some(0x34));
         assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x1234);
     }
 
-    // First write succeeds, second write fails.
+    // First write succeeds, second write is ignored.
     {
         let mut cpu = Cpu::default();
 
@@ -2057,9 +2052,7 @@ fn test_push_memory_errors() {
 
         assert_eq!(cpu.bus.write_byte(0xC100, 0xC5), Some(()));
 
-        let error = cpu.step().unwrap_err();
-
-        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        assert!(cpu.step().is_ok());
         assert_eq!(cpu.pc, 0xC101);
         assert_eq!(cpu.sp, 0xBFFF);
 
@@ -2423,21 +2416,19 @@ fn test_call_ret_stack_memory_errors() {
             assert_eq!(cpu.bus.write_byte(0xC1A1, 0x34), Some(()));
             assert_eq!(cpu.bus.write_byte(0xC1A2, 0xC3), Some(()));
 
-            let error = cpu.step().unwrap_err();
+            assert!(cpu.step().is_ok());
 
-            assert_eq!(error.kind(), ErrorKind::Unsupported);
-
-            // The CALL destination is not assigned if
-            // either stack write fails.
-            assert_eq!(cpu.pc, 0xC1A3);
+            // Ignored stack writes must not prevent the CALL.
+            assert_eq!(cpu.pc, 0xC334);
             assert_eq!(cpu.reg.get_reg(u3::new(1)), original_f);
 
             if initial_sp == 0xFEA1 {
-                // First write fails at the unmapped address 0xFEA0.
-                assert_eq!(cpu.sp, 0xFEA0);
+                // First write is ignored; the low return byte reaches OAM.
+                assert_eq!(cpu.sp, 0xFE9F);
+                assert_eq!(cpu.bus.read_byte(0xFE9F), Some(0xA3));
             } else {
                 // First write at 0xC000 succeeds.
-                // Second write at 0xBFFF fails.
+                // Second write at 0xBFFF is ignored.
                 assert_eq!(cpu.sp, 0xBFFF);
                 assert_eq!(cpu.bus.read_byte(0xC000), Some(0xC1));
             }
@@ -2868,9 +2859,7 @@ fn test_rst_ret_roundtrip() {
 }
 
 #[test]
-fn test_rst_first_write_failure() {
-    use std::io::ErrorKind;
-
+fn test_rst_first_write_ignored() {
     for opcode in [0xC7u8, 0xCF, 0xD7, 0xDF, 0xE7, 0xEF, 0xF7, 0xFF] {
         let mut cpu = Cpu::default();
 
@@ -2883,15 +2872,14 @@ fn test_rst_first_write_failure() {
 
         assert_eq!(cpu.bus.write_byte(0xC1AB, opcode), Some(()));
 
-        let error = cpu.step().unwrap_err();
+        assert!(cpu.step().is_ok());
 
-        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        // The RST jumps even though a stack write is ignored.
+        assert_eq!(cpu.pc, u16::from(opcode & 0x38));
 
-        // Opcode was fetched, but no jump occurred.
-        assert_eq!(cpu.pc, 0xC1AC);
-
-        // SP was decremented before the failed write.
-        assert_eq!(cpu.sp, 0xFEA0);
+        // Both stack decrements occur.
+        assert_eq!(cpu.sp, 0xFE9F);
+        assert_eq!(cpu.bus.read_byte(0xFE9F), Some(0xAC));
 
         // Flags must remain unchanged.
         assert!(cpu.reg.flags.z);
@@ -2900,9 +2888,7 @@ fn test_rst_first_write_failure() {
 }
 
 #[test]
-fn test_rst_second_write_failure() {
-    use std::io::ErrorKind;
-
+fn test_rst_second_write_ignored() {
     for opcode in [0xC7u8, 0xCF, 0xD7, 0xDF, 0xE7, 0xEF, 0xF7, 0xFF] {
         let mut cpu = Cpu::default();
 
@@ -2911,16 +2897,13 @@ fn test_rst_second_write_failure() {
 
         assert_eq!(cpu.bus.write_byte(0xC1AB, opcode), Some(()));
 
-        let error = cpu.step().unwrap_err();
-
-        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        assert!(cpu.step().is_ok());
 
         // Both decrements happened.
         assert_eq!(cpu.sp, 0xBFFF);
 
-        // PC is still the return address,
-        // not the RST destination.
-        assert_eq!(cpu.pc, 0xC1AC);
+        // PC is redirected to the RST vector.
+        assert_eq!(cpu.pc, u16::from(opcode & 0x38));
 
         // First write succeeded: high byte of 0xC1AC.
         assert_eq!(cpu.bus.read_byte(0xC000), Some(0xC1));
@@ -3483,8 +3466,7 @@ fn test_sp_instruction_fetch_errors() {
 }
 
 #[test]
-fn test_ld_a16_sp_memory_errors() {
-    use std::io::ErrorKind;
+fn test_ld_a16_sp_ignored_writes() {
     use ux::u3;
 
     for destination in [0xFEA0u16, 0xFE9F] {
@@ -3515,13 +3497,7 @@ fn test_ld_a16_sp_memory_errors() {
             assert_eq!(cpu.bus.write_byte(0xFE9F, 0x77), Some(()));
         }
 
-        let error = cpu.step().unwrap_err();
-
-        assert_eq!(
-            error.kind(),
-            ErrorKind::Unsupported,
-            "destination={destination:#06X}"
-        );
+        assert!(cpu.step().is_ok(), "destination={destination:#06X}");
 
         // The instruction and both address bytes
         // were successfully fetched.
@@ -3534,7 +3510,7 @@ fn test_ld_a16_sp_memory_errors() {
 
         if destination == 0xFE9F {
             // First write succeeds in OAM at 0xFE9F.
-            // Second write fails in the unmapped region at 0xFEA0.
+            // Second write is ignored in the unusable region at 0xFEA0.
             assert_eq!(cpu.bus.read_byte(0xFE9F), Some(0xCD));
         }
     }
@@ -3812,19 +3788,19 @@ fn test_memory_transfer_invalid_addresses() {
 
             let original_bc = cpu.reg.get_pair(u3::new(2));
 
-            let error = cpu.step().unwrap_err();
-
-            assert_eq!(
-                error.kind(),
-                ErrorKind::Unsupported,
-                "opcode={opcode:#04X}, address={address:#06X}"
-            );
+            let read = matches!(opcode, 0xF0 | 0xF2 | 0xFA);
+            let unusable = (0xFEA0..=0xFEFF).contains(&address);
+            if read && unusable {
+                assert_eq!(cpu.step().unwrap_err().kind(), ErrorKind::Unsupported);
+            } else {
+                assert!(cpu.step().is_ok(), "opcode={opcode:#04X}, address={address:#06X}");
+            }
 
             assert_eq!(cpu.pc, expected_pc);
             assert_eq!(cpu.sp, 0xD000);
 
-            // A must not change on failed reads.
-            assert_eq!(cpu.reg.get_reg(u3::new(0)), 0xA5);
+            // Open I/O reads return FF; failed reads and writes preserve A.
+            assert_eq!(cpu.reg.get_reg(u3::new(0)), if read && !unusable { 0xFF } else { 0xA5 });
             assert_eq!(cpu.reg.get_pair(u3::new(2)), original_bc);
             assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x5678);
             assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x9ABC);

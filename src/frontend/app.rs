@@ -32,9 +32,12 @@ struct Session {
     pending_actions: Vec<Action>,
     last_joy_registers: (u8, u8),
     last_joy_refresh: Instant,
+    audio_epoch: u64,
 }
 
 pub struct App {
+    audio: Option<super::audio::AudioOutput>,
+    audio_epoch: u64,
     session: Arc<Mutex<Session>>,
     #[cfg(target_os = "macos")]
     native_menu: Option<super::menu::NativeMenu>,
@@ -73,8 +76,9 @@ impl App {
             pending_actions: Vec::new(),
             last_joy_registers: (0xFF, 0),
             last_joy_refresh: Instant::now(),
+            audio_epoch: 0,
         };
-        Self { session: Arc::new(Mutex::new(session)), #[cfg(target_os = "macos")] native_menu }
+        Self { audio: super::audio::AudioOutput::new().map_err(|e| eprintln!("Audio unavailable: {e}")).ok(), audio_epoch: 0, session: Arc::new(Mutex::new(session)), #[cfg(target_os = "macos")] native_menu }
     }
     fn fallback_menu(&self) -> bool {
         #[cfg(target_os = "macos")] { self.native_menu.is_none() }
@@ -93,6 +97,10 @@ impl Session {
         if self.debugger_open { ctx.request_repaint_of(debugger_id()); }
         if self.input_open { ctx.request_repaint_of(joypad_id()); }
         if self.serial_open { ctx.request_repaint_of(serial_id()); }
+        if matches!(&action, Action::Open | Action::Close | Action::Pause | Action::Speed(_) | Action::Step | Action::StepFrame | Action::Reset | Action::Quit) {
+            self.audio_epoch = self.audio_epoch.wrapping_add(1);
+            let _ = self.core.cpu.frontend_take_audio();
+        }
         match action {
             Action::Open => {
                 self.core.pause();
@@ -115,6 +123,7 @@ impl Session {
             }
             Action::Run => {
                 if !self.core.running {
+                    let _ = self.core.cpu.frontend_take_audio();
                     self.last_update = Instant::now();
                     self.cycle_credit = 0.0;
                     self.reset_measurement();
@@ -155,7 +164,7 @@ impl Session {
             }
         }
     }
-    fn update_root(&mut self, ctx: &egui::Context, fallback_menu: bool) {
+    fn update_root(&mut self, ctx: &egui::Context, fallback_menu: bool, audio_budget: Option<u64>) {
         let actions = std::mem::take(&mut self.pending_actions);
         let changed = !actions.is_empty();
         for action in actions { self.action(action, ctx); }
@@ -195,7 +204,12 @@ impl Session {
         if self.core.running {
             self.cycle_credit = (self.cycle_credit + cycle_budget(elapsed, self.core.speed))
                 .min(cycle_budget(0.05, self.core.speed));
-            let budget = self.cycle_credit.max(0.0) as u64;
+            let mut budget = self.cycle_credit.max(0.0) as u64;
+            if self.core.speed == 1.0 {
+                if let Some(limit) = audio_budget {
+                    budget = budget.min(limit);
+                }
+            }
             let used = self.core.run_budget_timed(budget, Duration::from_millis(8));
             self.cycle_credit -= used as f64;
             // STOP is a wall-clock wait, not outstanding emulation work.
@@ -328,7 +342,20 @@ impl eframe::App for App {
             }
             #[cfg(target_os = "macos")]
             if let Some(menu) = &self.native_menu { session.pending_actions.extend(menu.poll()); }
-            session.update_root(ctx, fallback);
+            let audio_budget = self.audio.as_ref().map(|audio| audio.cycle_budget());
+            session.update_root(ctx, fallback, audio_budget);
+            let samples = session.core.cpu.frontend_take_audio();
+            if let Some(audio) = &mut self.audio {
+                if self.audio_epoch != session.audio_epoch {
+                    audio.clear();
+                    self.audio_epoch = session.audio_epoch;
+                }
+                if session.core.running && session.core.speed == 1.0 && !session.core.cpu.frontend_status().2 {
+                    audio.submit(samples);
+                } else {
+                    audio.clear();
+                }
+            }
             (session.debugger_open, session.input_open, session.serial_open)
         }; // Release before registering any callback, including embedded fallback.
         if debugger_open {

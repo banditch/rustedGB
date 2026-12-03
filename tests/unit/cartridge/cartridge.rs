@@ -69,10 +69,10 @@ fn test_rom_write_protection() {
 
     let mut car = load_rom(&rom).unwrap();
 
-    assert_eq!(car.write_byte(0x4000, 0xFF), None);
+    assert_eq!(car.write_byte(0x4000, 0xFF), Some(()));
     assert_eq!(car.read_byte(0x4000), Some(0x42));
 
-    assert_eq!(car.write_byte(0x0000, 0xAA), None);
+    assert_eq!(car.write_byte(0x0000, 0xAA), Some(()));
     assert_eq!(car.read_byte(0x0000), Some(0x00));
 }
 
