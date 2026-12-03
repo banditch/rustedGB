@@ -1,4 +1,4 @@
-use crate::cpu::IntAct;
+use crate::cpu::{IntAct, interrupt::Interrupt};
 
 use super::{Cpu, cb::cb_prefix};
 use std::io::{Error, ErrorKind};
@@ -68,7 +68,14 @@ impl Instructor for Cpu {
                     "instruction is not suported yet",
                 )),
             },
-            0x76 => Ok(self.halted = true),
+            0x76 => {
+                if !self.ime.0 && !self.pending()?.is_empty() {
+                    self.halted.1 = true;
+                } else {
+                    self.halted.0 = true
+                }
+                Ok(())
+            }
             0x40..=0x7F => load_register(self, &byte),
             0x80..=0xBF => arithmetic_unit(self, &byte),
             0xC9 => uncond_ret(self),

@@ -300,7 +300,7 @@ fn test_step_halt_not_ld() {
     cpu.bus.write_byte(0xC100, 0x42);
 
     cpu.step();
-    assert!(cpu.halted);
+    assert!(cpu.halted.0);
 
     // It must not behave as LD (HL),(HL).
     assert_eq!(cpu.bus.read_byte(0xC100), Some(0x42));
@@ -334,12 +334,12 @@ fn test_step_halt_waits_without_pending_interrupts() {
     let mut cpu = Cpu::default();
     cpu.pc = 0xC000;
     cpu.sp = 0xD000;
-    cpu.halted = true;
+    cpu.halted.0 = true;
     assert_eq!(cpu.bus.write_byte(0xC000, 0x00), Some(()));
 
     assert!(cpu.step().is_ok());
 
-    assert!(cpu.halted);
+    assert!(cpu.halted.0);
     assert_eq!(cpu.pc, 0xC000);
     assert_eq!(cpu.sp, 0xD000);
 }
@@ -349,7 +349,7 @@ fn test_step_halt_wakes_with_ime_disabled() {
     let mut cpu = Cpu::default();
     cpu.pc = 0xC000;
     cpu.sp = 0xD000;
-    cpu.halted = true;
+    cpu.halted.0 = true;
     cpu.ime.0 = false;
     assert_eq!(cpu.bus.write_byte(0xC000, 0x00), Some(())); // NOP
     assert_eq!(cpu.bus.write_byte(0xFFFF, 0b0000_0100), Some(()));
@@ -357,7 +357,7 @@ fn test_step_halt_wakes_with_ime_disabled() {
 
     assert!(cpu.step().is_ok());
 
-    assert!(!cpu.halted);
+    assert!(!cpu.halted.0);
     assert_eq!(cpu.pc, 0xC001); // Continues without servicing Timer.
     assert_eq!(cpu.sp, 0xD000);
     assert!(!cpu.ime.0);
@@ -369,7 +369,7 @@ fn test_step_halt_services_interrupt_with_ime_enabled() {
     let mut cpu = Cpu::default();
     cpu.pc = 0xC000;
     cpu.sp = 0xD000;
-    cpu.halted = true;
+    cpu.halted.0 = true;
     cpu.ime.0 = true;
     assert_eq!(cpu.bus.write_byte(0xFFFF, 0b0000_0100), Some(()));
     assert_eq!(cpu.bus.write_byte(0xFF0F, 0b0000_0100), Some(()));
@@ -381,7 +381,7 @@ fn test_step_halt_services_interrupt_with_ime_enabled() {
     assert_eq!(cpu.bus.read_byte(0xCFFE), Some(0x00));
     assert_eq!(cpu.bus.read_byte(0xCFFF), Some(0xC0));
     assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE0));
-    assert!(!cpu.halted);
+    assert!(!cpu.halted.0);
     assert!(!cpu.ime.0);
 }
 
@@ -469,17 +469,17 @@ fn test_step_halt_instruction_stops_following_fetch() {
 
     assert!(cpu.step().is_ok());
     assert_eq!(cpu.pc, 0xC001);
-    assert!(cpu.halted);
+    assert!(cpu.halted.0);
 
     assert!(cpu.step().is_ok());
     assert_eq!(cpu.pc, 0xC001);
-    assert!(cpu.halted);
+    assert!(cpu.halted.0);
 }
 
 fn halted_cpu() -> Cpu {
     let mut cpu = Cpu::default();
 
-    cpu.halted = true;
+    cpu.halted.0 = true;
     cpu.bus.iereg = 0;
     cpu.bus.ifreg = 0;
 
@@ -606,4 +606,181 @@ fn test_cpu_step_respects_lcd_disable_and_updates_timer() {
 
     assert_eq!(cpu.bus.ppu.t, 4);
     assert_eq!(cpu.bus.timer.div.wrapping_sub(initial_div), 12);
+}
+
+fn halt_bug_cpu(program: &[u8], ie: u8, ifreg: u8) -> Cpu {
+    let mut cpu = Cpu::default();
+
+    cpu.pc = 0xC000;
+    cpu.sp = 0xD000;
+    cpu.ime.0 = false;
+
+    for (offset, &byte) in program.iter().enumerate() {
+        assert_eq!(cpu.bus.write_byte(0xC000 + offset as u16, byte), Some(()));
+    }
+
+    assert_eq!(cpu.bus.write_byte(0xFFFF, ie), Some(()));
+    assert_eq!(cpu.bus.write_byte(0xFF0F, ifreg), Some(()));
+
+    cpu
+}
+
+#[test]
+fn test_halt_bug_activation() {
+    let mut cpu = halt_bug_cpu(&[0x76, 0x00], 0x01, 0x01);
+
+    assert_eq!(cpu.step().unwrap(), 4);
+
+    assert!(!cpu.halted.0);
+    assert!(cpu.halted.1);
+    assert_eq!(cpu.pc, 0xC001);
+    assert_eq!(cpu.sp, 0xD000);
+    assert!(!cpu.ime.0);
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE1));
+}
+
+#[test]
+fn test_halt_bug_repeats_single_byte_instruction() {
+    // HALT; INC B; NOP
+    let mut cpu = halt_bug_cpu(&[0x76, 0x04, 0x00], 0x01, 0x01);
+
+    cpu.reg.set_reg(u3::new(2), 0x00);
+
+    assert_eq!(cpu.step().unwrap(), 4);
+    assert!(cpu.halted.1);
+
+    // First INC B: PC does not advance.
+    assert_eq!(cpu.step().unwrap(), 4);
+    assert_eq!(cpu.reg.get_reg(u3::new(2)), 0x01);
+    assert_eq!(cpu.pc, 0xC001);
+    assert!(!cpu.halted.1);
+
+    // Second INC B: normal fetch.
+    assert_eq!(cpu.step().unwrap(), 4);
+    assert_eq!(cpu.reg.get_reg(u3::new(2)), 0x02);
+    assert_eq!(cpu.pc, 0xC002);
+
+    // NOP
+    assert_eq!(cpu.step().unwrap(), 4);
+    assert_eq!(cpu.pc, 0xC003);
+    assert_eq!(cpu.reg.get_reg(u3::new(2)), 0x02);
+}
+
+#[test]
+fn test_halt_bug_duplicates_opcode_as_immediate() {
+    // HALT; LD A,0x42
+    let mut cpu = halt_bug_cpu(&[0x76, 0x3E, 0x42], 0x01, 0x01);
+
+    assert_eq!(cpu.step().unwrap(), 4);
+    assert_eq!(cpu.step().unwrap(), 8);
+
+    // The opcode is read again as the immediate operand.
+    assert_eq!(cpu.reg.get_reg(u3::new(0)), 0x3E);
+    assert_eq!(cpu.pc, 0xC002);
+    assert!(!cpu.halted.1);
+}
+
+#[test]
+fn test_halt_bug_duplicates_cb_prefix() {
+    // HALT; CB 00 (RLC B)
+    let mut cpu = halt_bug_cpu(&[0x76, 0xCB, 0x00], 0x01, 0x01);
+
+    cpu.reg.set_reg(u3::new(2), 0x00); // B
+    cpu.reg.set_reg(u3::new(3), 0x00); // C
+    cpu.reg.set_reg(u3::new(5), 0x00); // E
+
+    assert_eq!(cpu.step().unwrap(), 4);
+    assert_eq!(cpu.step().unwrap(), 8);
+
+    // CB CB is SET 1,E instead of RLC B.
+    assert_eq!(cpu.reg.get_reg(u3::new(2)), 0x00);
+    assert_eq!(cpu.reg.get_reg(u3::new(3)), 0x00);
+    assert_eq!(cpu.reg.get_reg(u3::new(5)), 0x02);
+    assert_eq!(cpu.pc, 0xC002);
+    assert!(!cpu.halted.1);
+}
+
+#[test]
+fn test_halt_bug_flag_consumed_only_once() {
+    // HALT; NOP; NOP
+    let mut cpu = halt_bug_cpu(&[0x76, 0x00, 0x00], 0x01, 0x01);
+
+    assert_eq!(cpu.step().unwrap(), 4);
+    assert!(cpu.halted.1);
+    assert_eq!(cpu.pc, 0xC001);
+
+    assert_eq!(cpu.step().unwrap(), 4);
+    assert!(!cpu.halted.1);
+    assert_eq!(cpu.pc, 0xC001);
+
+    assert_eq!(cpu.step().unwrap(), 4);
+    assert!(!cpu.halted.1);
+    assert_eq!(cpu.pc, 0xC002);
+
+    assert_eq!(cpu.step().unwrap(), 4);
+    assert!(!cpu.halted.1);
+    assert_eq!(cpu.pc, 0xC003);
+}
+
+#[test]
+fn test_halt_without_pending_interrupt_does_not_trigger_bug() {
+    for (ie, ifreg) in [(0x00, 0x00), (0x01, 0x00), (0x00, 0x01), (0x01, 0x02)] {
+        let mut cpu = halt_bug_cpu(&[0x76, 0x00], ie, ifreg);
+
+        assert_eq!(cpu.step().unwrap(), 4);
+        assert!(cpu.halted.0);
+        assert!(!cpu.halted.1);
+        assert_eq!(cpu.pc, 0xC001);
+
+        // CPU remains halted.
+        assert_eq!(cpu.step().unwrap(), 4);
+        assert!(cpu.halted.0);
+        assert!(!cpu.halted.1);
+        assert_eq!(cpu.pc, 0xC001);
+    }
+}
+
+#[test]
+fn test_halt_with_ime_enabled_does_not_trigger_bug() {
+    let mut cpu = halt_bug_cpu(&[0x76, 0x00], 0x01, 0x00);
+
+    cpu.ime.0 = true;
+
+    assert_eq!(cpu.step().unwrap(), 4);
+    assert!(cpu.halted.0);
+    assert!(!cpu.halted.1);
+    assert_eq!(cpu.pc, 0xC001);
+
+    // Request VBlank after entering HALT.
+    assert_eq!(cpu.bus.write_byte(0xFF0F, 0x01), Some(()));
+
+    assert_eq!(cpu.step().unwrap(), 20);
+
+    assert!(!cpu.halted.0);
+    assert!(!cpu.halted.1);
+    assert!(!cpu.ime.0);
+    assert_eq!(cpu.pc, 0x0040);
+    assert_eq!(cpu.sp, 0xCFFE);
+    assert_eq!(cpu.bus.read_byte(0xCFFE), Some(0x01));
+    assert_eq!(cpu.bus.read_byte(0xCFFF), Some(0xC0));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE0));
+}
+
+#[test]
+fn test_halt_bug_ignores_unused_interrupt_bits() {
+    for (ie, ifreg) in [
+        (0x20, 0x20),
+        (0x40, 0x40),
+        (0x80, 0x80),
+        (0xE0, 0xE0),
+        (0xE1, 0xE0),
+    ] {
+        let mut cpu = halt_bug_cpu(&[0x76, 0x00], ie, ifreg);
+
+        assert_eq!(cpu.step().unwrap(), 4);
+
+        assert!(cpu.halted.0);
+        assert!(!cpu.halted.1);
+        assert_eq!(cpu.pc, 0xC001);
+    }
 }

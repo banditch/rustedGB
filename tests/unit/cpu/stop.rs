@@ -30,7 +30,7 @@ fn test_stop_enters_stopped_state() {
     assert_eq!(cpu.step().unwrap(), 4);
 
     assert!(cpu.stopped);
-    assert!(!cpu.halted);
+    assert!(!cpu.halted.0);
 }
 
 #[test]

@@ -82,7 +82,7 @@ impl Interrupt for Cpu {
             ))?;
 
         self.pc = 0x0040 + (int as u16) * 8;
-        self.halted = false;
+        self.halted.0 = false;
         Ok(())
     }
 
@@ -90,7 +90,7 @@ impl Interrupt for Cpu {
         let pen = self.pending()?;
         if !pen.is_empty() {
             if self.ime.0 == false {
-                self.halted = false;
+                self.halted.0 = false;
             } else {
                 self.service(self.highest(pen).ok_or(Error::new(
                     ErrorKind::InvalidData,

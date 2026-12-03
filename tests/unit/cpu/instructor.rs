@@ -3793,14 +3793,20 @@ fn test_memory_transfer_invalid_addresses() {
             if read && unusable {
                 assert_eq!(cpu.step().unwrap_err().kind(), ErrorKind::Unsupported);
             } else {
-                assert!(cpu.step().is_ok(), "opcode={opcode:#04X}, address={address:#06X}");
+                assert!(
+                    cpu.step().is_ok(),
+                    "opcode={opcode:#04X}, address={address:#06X}"
+                );
             }
 
             assert_eq!(cpu.pc, expected_pc);
             assert_eq!(cpu.sp, 0xD000);
 
             // Open I/O reads return FF; failed reads and writes preserve A.
-            assert_eq!(cpu.reg.get_reg(u3::new(0)), if read && !unusable { 0xFF } else { 0xA5 });
+            assert_eq!(
+                cpu.reg.get_reg(u3::new(0)),
+                if read && !unusable { 0xFF } else { 0xA5 }
+            );
             assert_eq!(cpu.reg.get_pair(u3::new(2)), original_bc);
             assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x5678);
             assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x9ABC);
@@ -4054,7 +4060,7 @@ fn test_halt() {
 
     assert!(cpu.step().is_ok());
     assert_eq!(cpu.pc, 0xC001);
-    assert!(cpu.halted);
+    assert!(cpu.halted.0);
 }
 
 #[test]

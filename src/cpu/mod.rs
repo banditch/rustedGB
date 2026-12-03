@@ -19,7 +19,7 @@ pub struct Cpu {
     bus: Bus,
     pc: u16,
     sp: u16,
-    halted: bool,
+    halted: (bool, bool),
     stopped: bool,
     ime: (bool, bool, IntAct),
     t: (u8, u8),
@@ -44,7 +44,11 @@ impl Cpu {
         let byte = self
             .read_mem(self.pc)
             .ok_or_else(|| Error::new(ErrorKind::InvalidData, "could not fetch next byte"))?;
-        self.add_pc(1);
+        if self.halted.1 {
+            self.halted.1 = false;
+        } else {
+            self.add_pc(1);
+        }
         Ok(byte)
     }
 
@@ -60,7 +64,7 @@ impl Cpu {
         self.t = (0x0, 0x0);
         if self.handle()? {
             self.t.0 = 0x14;
-        } else if self.halted {
+        } else if self.halted.0 {
             self.t.0 = 0x4;
         } else {
             instructor::Instructor::decode(self)?;

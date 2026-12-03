@@ -110,7 +110,7 @@ fn test_service_all_interrupts() {
 
         cpu.pc = 0xC123;
         cpu.sp = 0xD000;
-        cpu.halted = true;
+        cpu.halted.0 = true;
         cpu.ime.0 = true;
         cpu.ime.1 = true;
 
@@ -135,7 +135,7 @@ fn test_service_all_interrupts() {
         assert!(!cpu.ime.1);
 
         // CPU leaves HALT.
-        assert!(!cpu.halted);
+        assert!(!cpu.halted.0);
 
         // Only the serviced interrupt is cleared.
         assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b1111_1111 & !(1u8 << bit)));
@@ -151,7 +151,7 @@ fn test_service_first_stack_write_ignored() {
 
     cpu.pc = 0xC123;
     cpu.sp = 0xFEA1;
-    cpu.halted = true;
+    cpu.halted.0 = true;
     cpu.ime.0 = true;
     cpu.ime.1 = true;
 
@@ -177,7 +177,7 @@ fn test_service_first_stack_write_ignored() {
     assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b1111_1110));
 
     // HALT is cleared.
-    assert!(!cpu.halted);
+    assert!(!cpu.halted.0);
 }
 
 #[test]
@@ -233,7 +233,7 @@ fn test_handle_no_pending_interrupts() {
 
     cpu.pc = 0xC123;
     cpu.sp = 0xD000;
-    cpu.halted = true;
+    cpu.halted.0 = true;
     cpu.ime.0 = true;
 
     // Different interrupt bits: no enabled request.
@@ -243,7 +243,7 @@ fn test_handle_no_pending_interrupts() {
     assert!(cpu.handle().is_ok());
     assert_eq!(cpu.pc, 0xC123);
     assert_eq!(cpu.sp, 0xD000);
-    assert!(cpu.halted);
+    assert!(cpu.halted.0);
     assert!(cpu.ime.0);
     assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b1110_0100));
 }
@@ -254,7 +254,7 @@ fn test_handle_ime_disabled_wakes_halt() {
 
     cpu.pc = 0xC123;
     cpu.sp = 0xD000;
-    cpu.halted = true;
+    cpu.halted.0 = true;
     cpu.ime.0 = false;
 
     assert_eq!(cpu.bus.write_byte(0xFFFF, 0b0000_0101), Some(()));
@@ -263,7 +263,7 @@ fn test_handle_ime_disabled_wakes_halt() {
     assert!(cpu.handle().is_ok());
 
     // Wakes from HALT without servicing interrupts.
-    assert!(!cpu.halted);
+    assert!(!cpu.halted.0);
     assert!(!cpu.ime.0);
     assert_eq!(cpu.pc, 0xC123);
     assert_eq!(cpu.sp, 0xD000);
@@ -276,7 +276,7 @@ fn test_handle_services_highest_priority() {
 
     cpu.pc = 0xC123;
     cpu.sp = 0xD000;
-    cpu.halted = true;
+    cpu.halted.0 = true;
     cpu.ime.0 = true;
     cpu.ime.1 = true;
 
@@ -299,7 +299,7 @@ fn test_handle_services_highest_priority() {
     // Interrupt servicing disables IME.
     assert!(!cpu.ime.0);
     assert!(!cpu.ime.1);
-    assert!(!cpu.halted);
+    assert!(!cpu.halted.0);
 
     // Only VBlank request was cleared.
     assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b1111_0100));

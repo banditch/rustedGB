@@ -55,6 +55,6 @@ impl Cpu {
         [0, 2, 4, 6].map(|i| self.reg.get_pair(u3::new(i)))
     }
     pub(crate) fn frontend_status(&self) -> (bool, bool, bool) {
-        (self.ime.0, self.halted, self.stopped)
+        (self.ime.0, self.halted.0, self.stopped)
     }
 }
