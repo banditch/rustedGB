@@ -164,5 +164,5 @@ impl RTCStr {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/cpu/rtc.rs"]
+#[path = "../../tests/unit/cartridge/rtc.rs"]
 mod rtc;

@@ -50,5 +50,5 @@ impl DirectMemoryAccess {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/cpu/dma.rs"]
+#[path = "../../tests/unit/bus/dma.rs"]
 mod tests;

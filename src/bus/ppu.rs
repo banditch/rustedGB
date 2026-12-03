@@ -465,5 +465,5 @@ impl OBJ for PixelProcessingUnit {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/cpu/ppu.rs"]
+#[path = "../../tests/unit/bus/ppu.rs"]
 mod tests;
