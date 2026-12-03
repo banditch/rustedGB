@@ -686,17 +686,36 @@ impl DebuggerPanels {
                 ui.weak("Fit");
             }
         });
-        let stale = self.graphics_cache.as_ref().is_none_or(|(tab, address, mode, palette, vram)| {
-            *tab != self.tab || (!tiles && (*address != map || *mode != unsigned || *palette != p.bgp))
-                || vram.as_ref() != &p.vram
-        });
+        let stale =
+            self.graphics_cache
+                .as_ref()
+                .is_none_or(|(tab, address, mode, palette, vram)| {
+                    *tab != self.tab
+                        || (!tiles && (*address != map || *mode != unsigned || *palette != p.bgp))
+                        || vram.as_ref() != &p.vram
+                });
         if stale || self.texture.is_none() {
-            let image = if tiles { tile_image(&p.vram) } else { map_image(&p.vram, map, unsigned, p.bgp) };
-            if let Some(tex) = self.texture.as_mut() { tex.set(image, TextureOptions::NEAREST); }
-            else { self.texture = Some(ui.ctx().load_texture("debug_vram", image, TextureOptions::NEAREST)); }
+            let image = if tiles {
+                tile_image(&p.vram)
+            } else {
+                map_image(&p.vram, map, unsigned, p.bgp)
+            };
+            if let Some(tex) = self.texture.as_mut() {
+                tex.set(image, TextureOptions::NEAREST);
+            } else {
+                self.texture = Some(ui.ctx().load_texture(
+                    "debug_vram",
+                    image,
+                    TextureOptions::NEAREST,
+                ));
+            }
             self.graphics_cache = Some((self.tab, map, unsigned, p.bgp, Box::new(p.vram)));
         }
-        let dims = if tiles { egui::vec2(128.0, 192.0) } else { egui::vec2(256.0, 256.0) };
+        let dims = if tiles {
+            egui::vec2(128.0, 192.0)
+        } else {
+            egui::vec2(256.0, 256.0)
+        };
         let Some(tex) = &self.texture else {
             return;
         };

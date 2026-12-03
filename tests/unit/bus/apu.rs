@@ -591,16 +591,25 @@ mod apu_audio_tests {
     #[test]
     fn wave_nibbles_and_volume() {
         let mut apu = powered();
+
         apu.write_byte(0xFF30, 0xA6);
         apu.write_byte(0xFF1A, 0x80);
         apu.write_byte(0xFF1C, 0x20);
         apu.write_byte(0xFF1D, 0xFF);
         apu.write_byte(0xFF1E, 0x87);
+
         assert_eq!(apu.digital_sample(2), 10);
-        apu.tick(2);
+
+        // Initial trigger delay.
+        apu.tick(7);
+        assert_eq!(apu.digital_sample(2), 10);
+
+        apu.tick(1);
         assert_eq!(apu.digital_sample(2), 6);
+
         apu.write_byte(0xFF1C, 0x40);
         assert_eq!(apu.digital_sample(2), 3);
+
         apu.write_byte(0xFF1C, 0x60);
         assert_eq!(apu.digital_sample(2), 1);
     }
@@ -672,5 +681,204 @@ mod apu_audio_tests {
         assert_eq!(a.take_samples(), b.take_samples());
         assert_eq!(a.frame_step, b.frame_step);
         assert_eq!(a.channels[1].position, b.channels[1].position);
+    }
+    #[test]
+    fn sweep_zero_shift_does_not_calculate_on_trigger() {
+        let mut apu = powered();
+
+        apu.write_byte(0xFF10, 0x10);
+        apu.write_byte(0xFF12, 0xF0);
+        apu.write_byte(0xFF13, 0xFF);
+        apu.write_byte(0xFF14, 0x87);
+
+        assert!(apu.channel_enable[0]);
+        assert!(apu.sweep_enabled);
+        assert_eq!(apu.sweep_shadow, 2047);
+    }
+
+    #[test]
+    fn sweep_zero_shift_checks_periodic_overflow() {
+        let mut apu = powered();
+
+        apu.write_byte(0xFF10, 0x10);
+        apu.write_byte(0xFF12, 0xF0);
+        apu.write_byte(0xFF13, 0xFF);
+        apu.write_byte(0xFF14, 0x87);
+
+        assert!(apu.channel_enable[0]);
+
+        apu.clock_sweep();
+
+        assert!(!apu.channel_enable[0]);
+        assert_eq!(apu.sweep_shadow, 2047);
+    }
+
+    #[test]
+    fn sweep_zero_shift_negate_clear_disables_channel() {
+        let mut apu = powered();
+
+        apu.write_byte(0xFF10, 0x18);
+        apu.write_byte(0xFF12, 0xF0);
+        apu.write_byte(0xFF13, 0x00);
+        apu.write_byte(0xFF14, 0x84);
+
+        assert!(apu.channel_enable[0]);
+        assert!(!apu.sweep_negated);
+
+        apu.clock_sweep();
+
+        assert!(apu.sweep_negated);
+        assert!(apu.channel_enable[0]);
+        assert_eq!(apu.sweep_shadow, 1024);
+        assert_eq!(apu.frequency(0), 1024);
+
+        apu.write_byte(0xFF10, 0x10);
+
+        assert!(!apu.channel_enable[0]);
+    }
+
+    #[test]
+    fn wave_ram_read_access_window() {
+        let mut apu = powered();
+
+        apu.write_byte(0xFF30, 0xA6);
+        apu.write_byte(0xFF31, 0xB7);
+
+        apu.write_byte(0xFF1A, 0x80);
+        apu.write_byte(0xFF1D, 0xFC);
+        apu.write_byte(0xFF1E, 0x87);
+
+        // Access blocked immediately after trigger.
+        assert_eq!(apu.read_byte(0xFF30), Some(0xFF));
+
+        apu.tick(13);
+        assert_eq!(apu.read_byte(0xFF30), Some(0xFF));
+
+        // First sample fetch: period 8 + trigger delay 6.
+        apu.tick(1);
+        assert_eq!(apu.wave_access_cycles, 2);
+
+        // Address is redirected to the current wave byte.
+        assert_eq!(apu.read_byte(0xFF3F), Some(0xA6));
+
+        apu.tick(1);
+        assert_eq!(apu.read_byte(0xFF31), Some(0xA6));
+
+        apu.tick(1);
+        assert_eq!(apu.read_byte(0xFF30), Some(0xFF));
+
+        // Disabling CH3 restores normal access.
+        apu.write_byte(0xFF1A, 0x00);
+
+        assert_eq!(apu.read_byte(0xFF30), Some(0xA6));
+        assert_eq!(apu.read_byte(0xFF31), Some(0xB7));
+    }
+
+    #[test]
+    fn wave_ram_write_access_window() {
+        let mut apu = powered();
+
+        apu.write_byte(0xFF30, 0xA6);
+        apu.write_byte(0xFF31, 0xB7);
+
+        apu.write_byte(0xFF1A, 0x80);
+        apu.write_byte(0xFF1D, 0xFC);
+        apu.write_byte(0xFF1E, 0x87);
+
+        // Blocked write.
+        apu.write_byte(0xFF30, 0xFF);
+        assert_eq!(apu.wave_ram[0], 0xA6);
+
+        apu.tick(14);
+
+        // Redirected write.
+        apu.write_byte(0xFF31, 0x42);
+        assert_eq!(apu.wave_ram[0], 0x42);
+        assert_eq!(apu.wave_ram[1], 0xB7);
+
+        apu.tick(2);
+
+        // Access window closed.
+        apu.write_byte(0xFF30, 0x99);
+        assert_eq!(apu.wave_ram[0], 0x42);
+
+        apu.write_byte(0xFF1A, 0x00);
+        apu.write_byte(0xFF31, 0x99);
+
+        assert_eq!(apu.wave_ram[1], 0x99);
+    }
+
+    #[test]
+    fn wave_retrigger_corrupts_single_byte() {
+        let mut apu = powered();
+
+        for i in 0..16 {
+            apu.write_byte(0xFF30 + i, (i * 17) as u8);
+        }
+
+        apu.write_byte(0xFF1A, 0x80);
+        apu.write_byte(0xFF1D, 0xFC);
+        apu.write_byte(0xFF1E, 0x87);
+
+        // Next sample belongs to wave byte 3.
+        apu.channels[2].position = 5;
+        apu.channels[2].timer = 2;
+
+        apu.write_byte(0xFF1E, 0x87);
+
+        assert_eq!(&apu.wave_ram[..4], &[0x33, 0x11, 0x22, 0x33]);
+
+        assert_eq!(apu.channels[2].position, 0);
+        assert_eq!(apu.channels[2].timer, 14);
+        assert_eq!(apu.wave_access_cycles, 0);
+    }
+
+    #[test]
+    fn wave_retrigger_corrupts_aligned_block() {
+        let mut apu = powered();
+
+        for i in 0..16 {
+            apu.write_byte(0xFF30 + i, (i * 17) as u8);
+        }
+
+        apu.write_byte(0xFF1A, 0x80);
+        apu.write_byte(0xFF1D, 0xFC);
+        apu.write_byte(0xFF1E, 0x87);
+
+        // Next sample belongs to wave byte 9.
+        apu.channels[2].position = 17;
+        apu.channels[2].timer = 2;
+
+        let original = apu.wave_ram;
+
+        apu.write_byte(0xFF1E, 0x87);
+
+        assert_eq!(&apu.wave_ram[..4], &[0x88, 0x99, 0xAA, 0xBB]);
+
+        assert_eq!(&apu.wave_ram[4..], &original[4..]);
+    }
+
+    #[test]
+    fn wave_retrigger_outside_corruption_window() {
+        for timer in [1, 3, 4, 8] {
+            let mut apu = powered();
+
+            for i in 0..16 {
+                apu.write_byte(0xFF30 + i, (i * 17) as u8);
+            }
+
+            apu.write_byte(0xFF1A, 0x80);
+            apu.write_byte(0xFF1D, 0xFC);
+            apu.write_byte(0xFF1E, 0x87);
+
+            apu.channels[2].position = 17;
+            apu.channels[2].timer = timer;
+
+            let original = apu.wave_ram;
+
+            apu.write_byte(0xFF1E, 0x87);
+
+            assert_eq!(apu.wave_ram, original);
+        }
     }
 }

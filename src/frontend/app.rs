@@ -1,16 +1,27 @@
 use super::{
-    controller::{Controller, InputConfig, JOYPAD_BUTTONS, CLOCK_HZ, SPEEDS, cycle_budget, speed_label},
+    controller::{
+        CLOCK_HZ, Controller, InputConfig, JOYPAD_BUTTONS, SPEEDS, cycle_budget, speed_label,
+    },
     menu::Action,
     panels::DebuggerPanels,
     video,
 };
 use eframe::egui::{self, Color32, TextureHandle, TextureOptions};
-use std::{sync::{Arc, Mutex}, time::{Duration, Instant}};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
-fn debugger_id() -> egui::ViewportId { egui::ViewportId::from_hash_of("rustedgb-debugger") }
-fn joypad_id() -> egui::ViewportId { egui::ViewportId::from_hash_of("rustedgb-joypad") }
+fn debugger_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("rustedgb-debugger")
+}
+fn joypad_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("rustedgb-joypad")
+}
 
-fn serial_id() -> egui::ViewportId { egui::ViewportId::from_hash_of("rustedgb-serial") }
+fn serial_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("rustedgb-serial")
+}
 
 struct Session {
     core: Controller,
@@ -78,11 +89,25 @@ impl App {
             last_joy_refresh: Instant::now(),
             audio_epoch: 0,
         };
-        Self { audio: super::audio::AudioOutput::new().map_err(|e| eprintln!("Audio unavailable: {e}")).ok(), audio_epoch: 0, session: Arc::new(Mutex::new(session)), #[cfg(target_os = "macos")] native_menu }
+        Self {
+            audio: super::audio::AudioOutput::new()
+                .map_err(|e| eprintln!("Audio unavailable: {e}"))
+                .ok(),
+            audio_epoch: 0,
+            session: Arc::new(Mutex::new(session)),
+            #[cfg(target_os = "macos")]
+            native_menu,
+        }
     }
     fn fallback_menu(&self) -> bool {
-        #[cfg(target_os = "macos")] { self.native_menu.is_none() }
-        #[cfg(not(target_os = "macos"))] { true }
+        #[cfg(target_os = "macos")]
+        {
+            self.native_menu.is_none()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            true
+        }
     }
 }
 impl Session {
@@ -94,10 +119,26 @@ impl Session {
         self.measured_fps = 0.0;
     }
     fn action(&mut self, action: Action, ctx: &egui::Context) {
-        if self.debugger_open { ctx.request_repaint_of(debugger_id()); }
-        if self.input_open { ctx.request_repaint_of(joypad_id()); }
-        if self.serial_open { ctx.request_repaint_of(serial_id()); }
-        if matches!(&action, Action::Open | Action::Close | Action::Pause | Action::Speed(_) | Action::Step | Action::StepFrame | Action::Reset | Action::Quit) {
+        if self.debugger_open {
+            ctx.request_repaint_of(debugger_id());
+        }
+        if self.input_open {
+            ctx.request_repaint_of(joypad_id());
+        }
+        if self.serial_open {
+            ctx.request_repaint_of(serial_id());
+        }
+        if matches!(
+            &action,
+            Action::Open
+                | Action::Close
+                | Action::Pause
+                | Action::Speed(_)
+                | Action::Step
+                | Action::StepFrame
+                | Action::Reset
+                | Action::Quit
+        ) {
             self.audio_epoch = self.audio_epoch.wrapping_add(1);
             let _ = self.core.cpu.frontend_take_audio();
         }
@@ -141,8 +182,14 @@ impl Session {
                 self.cycle_credit = 0.0;
                 self.reset_measurement();
             }
-            Action::Step => { self.core.step(); self.reset_measurement(); }
-            Action::StepFrame => { self.core.step_frame(); self.reset_measurement(); }
+            Action::Step => {
+                self.core.step();
+                self.reset_measurement();
+            }
+            Action::StepFrame => {
+                self.core.step_frame();
+                self.reset_measurement();
+            }
             Action::Reset => {
                 self.core.reset();
                 self.cycle_credit = 0.0;
@@ -167,7 +214,9 @@ impl Session {
     fn update_root(&mut self, ctx: &egui::Context, fallback_menu: bool, audio_budget: Option<u64>) {
         let actions = std::mem::take(&mut self.pending_actions);
         let changed = !actions.is_empty();
-        for action in actions { self.action(action, ctx); }
+        for action in actions {
+            self.action(action, ctx);
+        }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::D)) {
             self.debugger_open = true;
         }
@@ -175,25 +224,38 @@ impl Session {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
                 self.action(Action::Open, ctx);
             }
-            if let Some(action) = super::menu::execution_shortcut(ctx) { self.action(action, ctx); }
+            if let Some(action) = super::menu::execution_shortcut(ctx) {
+                self.action(action, ctx);
+            }
         }
         let mut states = self.input.sample(ctx);
         let game_focused = ctx.input(|i| i.focused);
         // Read focus directly from viewport metadata so a closed/background child
         // cannot keep a stale button pressed while waiting for its next paint.
-        let child_focused = self.input_open && ctx.input(|i| {
-            i.raw.viewports.get(&joypad_id()).and_then(|v| v.focused).unwrap_or(false)
-        });
+        let child_focused = self.input_open
+            && ctx.input(|i| {
+                i.raw
+                    .viewports
+                    .get(&joypad_id())
+                    .and_then(|v| v.focused)
+                    .unwrap_or(false)
+            });
         if child_focused && !game_focused {
             states = self.child_keys;
         }
-        if self.input.remapping.is_some() { states = JOYPAD_BUTTONS.map(|b| (b, false)); }
+        if self.input.remapping.is_some() {
+            states = JOYPAD_BUTTONS.map(|b| (b, false));
+        }
         let previous = self.input.pressed;
         let old_p1 = self.core.cpu.frontend_bus().read_byte(0xFF00);
-        for (button, down) in states { self.input.set_pressed(button, down); }
+        for (button, down) in states {
+            self.input.set_pressed(button, down);
+        }
         self.core.sync_buttons(states);
-        if self.input_open && (previous != self.input.pressed
-            || old_p1 != self.core.cpu.frontend_bus().read_byte(0xFF00)) {
+        if self.input_open
+            && (previous != self.input.pressed
+                || old_p1 != self.core.cpu.frontend_bus().read_byte(0xFF00))
+        {
             ctx.request_repaint_of(joypad_id());
         }
         let now = Instant::now();
@@ -227,8 +289,10 @@ impl Session {
             // A longer sample at low speed makes completed-frame measurements useful.
             let interval = if self.core.speed <= 0.01 { 5.0 } else { 1.0 };
             if seconds >= interval {
-                self.measured_speed = self.core.cycles.saturating_sub(self.sample_cycles) as f64 / seconds / CLOCK_HZ;
-                self.measured_fps = self.core.frames.saturating_sub(self.sample_frames) as f64 / seconds;
+                self.measured_speed =
+                    self.core.cycles.saturating_sub(self.sample_cycles) as f64 / seconds / CLOCK_HZ;
+                self.measured_fps =
+                    self.core.frames.saturating_sub(self.sample_frames) as f64 / seconds;
                 self.sample_start = Instant::now();
                 self.sample_cycles = self.core.cycles;
                 self.sample_frames = self.core.frames;
@@ -258,7 +322,10 @@ impl Session {
                     }
                     ui.menu_button(format!("Speed {}", speed_label(self.core.speed)), |ui| {
                         for speed in SPEEDS {
-                            if ui.selectable_label(self.core.speed == speed, speed_label(speed)).clicked() {
+                            if ui
+                                .selectable_label(self.core.speed == speed, speed_label(speed))
+                                .clicked()
+                            {
                                 self.action(Action::Speed(speed), ctx);
                                 ui.close_menu();
                             }
@@ -301,26 +368,52 @@ impl Session {
                     );
                 }
             });
-        let state_changed = changed || was_running != self.core.running || was_stopped != self.core.cpu.frontend_status().2;
-        if self.debugger_open && state_changed { ctx.request_repaint_of(debugger_id()); }
-        if self.serial_open && state_changed { ctx.request_repaint_of(serial_id()); }
-        let regs = (self.core.cpu.frontend_bus().read_byte(0xFF00).unwrap_or(0xFF),
-                    self.core.cpu.frontend_bus().read_byte(0xFF0F).unwrap_or(0xFF));
+        let state_changed = changed
+            || was_running != self.core.running
+            || was_stopped != self.core.cpu.frontend_status().2;
+        if self.debugger_open && state_changed {
+            ctx.request_repaint_of(debugger_id());
+        }
+        if self.serial_open && state_changed {
+            ctx.request_repaint_of(serial_id());
+        }
+        let regs = (
+            self.core
+                .cpu
+                .frontend_bus()
+                .read_byte(0xFF00)
+                .unwrap_or(0xFF),
+            self.core
+                .cpu
+                .frontend_bus()
+                .read_byte(0xFF0F)
+                .unwrap_or(0xFF),
+        );
         // P1 and IF may change continuously in some ROMs. Sample these at a
         // modest rate rather than waking the Joypad for each CPU instruction.
-        if self.input_open && regs != self.last_joy_registers
+        if self.input_open
+            && regs != self.last_joy_registers
             && self.last_joy_refresh.elapsed() >= Duration::from_millis(100)
         {
             self.last_joy_registers = regs;
             self.last_joy_refresh = Instant::now();
             ctx.request_repaint_of(joypad_id());
         }
-        let any_focused = ctx.input(|i| i.focused || i.raw.viewports.values().any(|v| v.focused == Some(true)));
+        let any_focused =
+            ctx.input(|i| i.focused || i.raw.viewports.values().any(|v| v.focused == Some(true)));
         let running = self.core.running && !self.core.cpu.frontend_status().2;
         // The native menu uses a receiver, so retain a small idle poll.
-        let interval = Duration::from_millis(if running { if any_focused { 16 } else { 33 } } else { 100 });
+        let interval = Duration::from_millis(if running {
+            if any_focused { 16 } else { 33 }
+        } else {
+            100
+        });
         // Account for work already performed during this update.
-        ctx.request_repaint_after(interval.saturating_sub(now.elapsed()).max(Duration::from_millis(1)));
+        ctx.request_repaint_after(
+            interval
+                .saturating_sub(now.elapsed())
+                .max(Duration::from_millis(1)),
+        );
     }
 }
 
@@ -341,7 +434,9 @@ impl eframe::App for App {
                     .show();
             }
             #[cfg(target_os = "macos")]
-            if let Some(menu) = &self.native_menu { session.pending_actions.extend(menu.poll()); }
+            if let Some(menu) = &self.native_menu {
+                session.pending_actions.extend(menu.poll());
+            }
             let audio_budget = self.audio.as_ref().map(|audio| audio.cycle_budget());
             session.update_root(ctx, fallback, audio_budget);
             let samples = session.core.cpu.frontend_take_audio();
@@ -350,18 +445,29 @@ impl eframe::App for App {
                     audio.clear();
                     self.audio_epoch = session.audio_epoch;
                 }
-                if session.core.running && session.core.speed == 1.0 && !session.core.cpu.frontend_status().2 {
+                if session.core.running
+                    && session.core.speed == 1.0
+                    && !session.core.cpu.frontend_status().2
+                {
                     audio.submit(samples);
                 } else {
                     audio.clear();
                 }
             }
-            (session.debugger_open, session.input_open, session.serial_open)
+            (
+                session.debugger_open,
+                session.input_open,
+                session.serial_open,
+            )
         }; // Release before registering any callback, including embedded fallback.
         if debugger_open {
             let shared = Arc::clone(&self.session);
-            ctx.show_viewport_deferred(debugger_id(), egui::ViewportBuilder::default()
-                .with_title("rustedGB — Debugger").with_inner_size([1120.0,800.0]).with_min_inner_size([740.0,520.0]),
+            ctx.show_viewport_deferred(
+                debugger_id(),
+                egui::ViewportBuilder::default()
+                    .with_title("rustedGB — Debugger")
+                    .with_inner_size([1120.0, 800.0])
+                    .with_min_inner_size([740.0, 520.0]),
                 move |ctx, _class| {
                     let mut session = shared.lock().expect("frontend state poisoned");
                     if ctx.input(|i| i.viewport().close_requested()) {
@@ -369,23 +475,46 @@ impl eframe::App for App {
                         ctx.request_repaint_of(egui::ViewportId::ROOT);
                         return;
                     }
-                    let shortcut = if fallback { super::menu::execution_shortcut(ctx) } else { None };
-                    let Session { panels, core, measured_speed, measured_fps, .. } = &mut *session;
-                    let action = panels.show(ctx, core, *measured_speed, *measured_fps).or(shortcut);
+                    let shortcut = if fallback {
+                        super::menu::execution_shortcut(ctx)
+                    } else {
+                        None
+                    };
+                    let Session {
+                        panels,
+                        core,
+                        measured_speed,
+                        measured_fps,
+                        ..
+                    } = &mut *session;
+                    let action = panels
+                        .show(ctx, core, *measured_speed, *measured_fps)
+                        .or(shortcut);
                     if let Some(action) = action {
                         session.pending_actions.push(action);
                         ctx.request_repaint_of(egui::ViewportId::ROOT);
                     }
                     if session.core.running && !session.core.cpu.frontend_status().2 {
-                        let focused = ctx.input(|i| i.focused || i.raw.viewports.values().any(|v| v.focused == Some(true)));
-                        ctx.request_repaint_after(Duration::from_millis(if focused { 50 } else { 200 }));
+                        let focused = ctx.input(|i| {
+                            i.focused || i.raw.viewports.values().any(|v| v.focused == Some(true))
+                        });
+                        ctx.request_repaint_after(Duration::from_millis(if focused {
+                            50
+                        } else {
+                            200
+                        }));
                     }
-                });
+                },
+            );
         }
         if serial_open {
             let shared = Arc::clone(&self.session);
-            ctx.show_viewport_deferred(serial_id(), egui::ViewportBuilder::default()
-                .with_title("rustedGB — Serial Console").with_inner_size([680.0,420.0]).with_min_inner_size([380.0,240.0]),
+            ctx.show_viewport_deferred(
+                serial_id(),
+                egui::ViewportBuilder::default()
+                    .with_title("rustedGB — Serial Console")
+                    .with_inner_size([680.0, 420.0])
+                    .with_min_inner_size([380.0, 240.0]),
                 move |ctx, _class| {
                     let mut session = shared.lock().expect("frontend state poisoned");
                     if ctx.input(|i| i.viewport().close_requested()) {
@@ -393,7 +522,11 @@ impl eframe::App for App {
                         ctx.request_repaint_of(egui::ViewportId::ROOT);
                         return;
                     }
-                    let Session { serial_console, core, .. } = &mut *session;
+                    let Session {
+                        serial_console,
+                        core,
+                        ..
+                    } = &mut *session;
                     serial_console.show(ctx, core);
                     if fallback {
                         if let Some(action) = super::menu::execution_shortcut(ctx) {
@@ -404,18 +537,23 @@ impl eframe::App for App {
                     if session.core.running && !session.core.cpu.frontend_status().2 {
                         ctx.request_repaint_after(Duration::from_millis(100));
                     }
-                });
+                },
+            );
         }
         if input_open {
             let shared = Arc::clone(&self.session);
-            ctx.show_viewport_deferred(joypad_id(), egui::ViewportBuilder::default()
-                .with_title("rustedGB — Joypad").with_inner_size([430.0,480.0]).with_min_inner_size([340.0,360.0]),
+            ctx.show_viewport_deferred(
+                joypad_id(),
+                egui::ViewportBuilder::default()
+                    .with_title("rustedGB — Joypad")
+                    .with_inner_size([430.0, 480.0])
+                    .with_min_inner_size([340.0, 360.0]),
                 move |ctx, _class| {
                     let mut session = shared.lock().expect("frontend state poisoned");
                     if ctx.input(|i| i.viewport().close_requested()) {
                         session.input_open = false;
                         session.input.remapping = None;
-                        session.child_keys = JOYPAD_BUTTONS.map(|b| (b,false));
+                        session.child_keys = JOYPAD_BUTTONS.map(|b| (b, false));
                         ctx.request_repaint_of(egui::ViewportId::ROOT);
                         return;
                     }
@@ -426,11 +564,16 @@ impl eframe::App for App {
                     let changed = keys != session.child_keys;
                     session.child_keys = keys;
                     if ctx.input(|i| i.focused) {
-                        for (b, down) in keys { session.input.set_pressed(b, down); }
+                        for (b, down) in keys {
+                            session.input.set_pressed(b, down);
+                        }
                     }
                     let Session { input, core, .. } = &mut *session;
                     super::panels::joypad_window(ctx, input, core);
-                    if changed || was_remapping != session.input.remapping || old_bindings != session.input.bindings {
+                    if changed
+                        || was_remapping != session.input.remapping
+                        || old_bindings != session.input.bindings
+                    {
                         ctx.request_repaint_of(egui::ViewportId::ROOT);
                     }
                     if fallback {
@@ -439,7 +582,8 @@ impl eframe::App for App {
                             ctx.request_repaint_of(egui::ViewportId::ROOT);
                         }
                     }
-                });
+                },
+            );
         }
     }
 }

@@ -9,7 +9,10 @@ pub struct SerialConsole {
 
 impl Default for SerialConsole {
     fn default() -> Self {
-        Self { hex: false, auto_scroll: true }
+        Self {
+            hex: false,
+            auto_scroll: true,
+        }
     }
 }
 
@@ -48,17 +51,25 @@ impl SerialConsole {
                 if ui.button("Clear").clicked() {
                     core.clear_serial_output();
                 }
-                if ui.add_enabled(!core.serial_output.is_empty(), egui::Button::new("Copy")).clicked() {
+                if ui
+                    .add_enabled(!core.serial_output.is_empty(), egui::Button::new("Copy"))
+                    .clicked()
+                {
                     ctx.copy_text(format_output(&core.serial_output, self.hex));
                 }
                 ui.label(format!("{} bytes", core.serial_output.len()));
             });
             let bus = core.cpu.frontend_bus();
-            ui.monospace(format!("SB: ${:02X}    SC: ${:02X}",
+            ui.monospace(format!(
+                "SB: ${:02X}    SC: ${:02X}",
                 bus.read_byte(0xFF01).unwrap_or(0xFF),
-                bus.read_byte(0xFF02).unwrap_or(0xFF)));
+                bus.read_byte(0xFF02).unwrap_or(0xFF)
+            ));
             if core.serial_dropped != 0 {
-                ui.label(format!("{} older bytes discarded (64 KiB history limit)", core.serial_dropped));
+                ui.label(format!(
+                    "{} older bytes discarded (64 KiB history limit)",
+                    core.serial_dropped
+                ));
             }
         });
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -89,6 +100,9 @@ mod tests {
     #[test]
     fn serial_console_hex_format() {
         let bytes = VecDeque::from(vec![0; 17]);
-        assert_eq!(format_output(&bytes, true), format!("{}\n00", vec!["00"; 16].join(" ")));
+        assert_eq!(
+            format_output(&bytes, true),
+            format!("{}\n00", vec!["00"; 16].join(" "))
+        );
     }
 }
