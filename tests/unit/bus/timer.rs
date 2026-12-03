@@ -226,27 +226,27 @@ fn test_tima_overflow_reload_and_interrupt() {
 
     assert_eq!(read_timer(&cpu, 0xFF05), 0x00);
     assert_eq!(cpu.bus.timer.tima.1, Some(4));
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0x01));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE1));
 
     cpu.tick(3);
 
     assert_eq!(read_timer(&cpu, 0xFF05), 0x00);
     assert_eq!(cpu.bus.timer.tima.1, Some(1));
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0x01));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE1));
 
     // Reload TIMA and request the interrupt on cycle four.
     cpu.tick(1);
 
     assert_eq!(read_timer(&cpu, 0xFF05), 0x42);
     assert_eq!(cpu.bus.timer.tima.1, None);
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0x05));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE5));
 
     // The interrupt request must not repeat automatically.
     cpu.bus.write_byte(0xFF0F, 0x00);
 
     cpu.tick(1);
 
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0x00));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE0));
 }
 
 #[test]
@@ -274,7 +274,7 @@ fn test_tima_write_cancels_pending_reload() {
     cpu.tick(2);
 
     assert_eq!(read_timer(&cpu, 0xFF05), 0x33);
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0x00));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE0));
 
     // Normal timer increments resume.
     cpu.tick(12);
@@ -300,7 +300,7 @@ fn test_tma_write_during_pending_reload() {
 
     assert_eq!(read_timer(&cpu, 0xFF05), 0x99);
     assert_eq!(cpu.bus.timer.tima.1, None);
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0x04));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE4));
 }
 
 #[test]
@@ -403,7 +403,7 @@ fn test_cpu_tima_write_ignored_on_reload_cycle() {
     assert_eq!(cpu.step().unwrap(), 12);
 
     assert_eq!(cpu.bus.read_byte(0xFF05), Some(0x42));
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0x04));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE4));
 }
 
 #[test]
@@ -439,7 +439,7 @@ fn test_cpu_tima_write_accepted_after_reload_cycle() {
 
     assert_eq!(cpu.bus.read_byte(0xFF05), Some(0x99));
     assert_eq!(cpu.bus.read_byte(0xFF06), Some(0x42));
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0x04));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE4));
     assert!(!cpu.bus.timer.tima.2);
 }
 
@@ -472,13 +472,13 @@ fn test_timer_interrupt_is_serviced_by_cpu() {
 
     // Overflow occurred, but reload is still pending.
     assert_eq!(cpu.bus.read_byte(0xFF05), Some(0x00));
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0x00));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE0));
 
     // Fifth NOP completes the four-cycle reload delay.
     assert_eq!(cpu.step().unwrap(), 4);
 
     assert_eq!(cpu.bus.read_byte(0xFF05), Some(0x42));
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0x04));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE4));
     assert_eq!(cpu.pc, 0xFF85);
 
     // The next CPU step services the Timer interrupt.
@@ -493,7 +493,7 @@ fn test_timer_interrupt_is_serviced_by_cpu() {
     assert_eq!(cpu.bus.read_byte(0xFFFD), Some(0xFF));
 
     // The interrupt request was acknowledged.
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0x00));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE0));
 
     // IME is disabled while servicing the interrupt.
     assert!(!cpu.ime.0);

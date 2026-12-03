@@ -325,7 +325,7 @@ fn test_step_services_interrupt_without_decoding_vector() {
     assert_eq!(cpu.sp, 0xCFFE);
     assert_eq!(cpu.bus.read_byte(0xCFFE), Some(0x23));
     assert_eq!(cpu.bus.read_byte(0xCFFF), Some(0xC1));
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE0));
     assert!(!cpu.ime.0);
 }
 
@@ -361,7 +361,7 @@ fn test_step_halt_wakes_with_ime_disabled() {
     assert_eq!(cpu.pc, 0xC001); // Continues without servicing Timer.
     assert_eq!(cpu.sp, 0xD000);
     assert!(!cpu.ime.0);
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b0000_0100));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b1110_0100));
 }
 
 #[test]
@@ -380,7 +380,7 @@ fn test_step_halt_services_interrupt_with_ime_enabled() {
     assert_eq!(cpu.sp, 0xCFFE);
     assert_eq!(cpu.bus.read_byte(0xCFFE), Some(0x00));
     assert_eq!(cpu.bus.read_byte(0xCFFF), Some(0xC0));
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE0));
     assert!(!cpu.halted);
     assert!(!cpu.ime.0);
 }
@@ -401,20 +401,20 @@ fn test_step_ei_delay_with_interrupt_already_pending() {
     assert_eq!(cpu.pc, 0xC001);
     assert!(!cpu.ime.0);
     assert!(cpu.ime.1);
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(1));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE1));
 
     assert!(cpu.step().is_ok()); // NOP: completes EI delay
     assert_eq!(cpu.pc, 0xC002);
     assert!(cpu.ime.0);
     assert!(!cpu.ime.1);
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(1));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE1));
 
     assert!(cpu.step().is_ok()); // Interrupt service, no NOP at 0xC002
     assert_eq!(cpu.pc, 0x0040);
     assert_eq!(cpu.sp, 0xCFFE);
     assert_eq!(cpu.bus.read_byte(0xCFFE), Some(0x02));
     assert_eq!(cpu.bus.read_byte(0xCFFF), Some(0xC0));
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE0));
     assert!(!cpu.ime.0);
 }
 
@@ -441,7 +441,7 @@ fn test_step_di_cancels_delayed_ei_with_pending_interrupt() {
     assert!(cpu.step().is_ok()); // NOP, no interrupt service
     assert_eq!(cpu.pc, 0xC003);
     assert_eq!(cpu.sp, 0xD000);
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(1));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE1));
 }
 
 #[test]

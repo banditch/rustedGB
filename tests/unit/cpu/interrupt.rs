@@ -91,8 +91,8 @@ fn test_pending_does_not_clear_requests() {
     assert_eq!(pending_ids(&cpu), vec![0]);
 
     // Checking pending interrupts must not modify IE or IF.
-    assert_eq!(cpu.bus.read_byte(0xFFFF), Some(0b0000_0001));
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b0001_0001));
+    assert_eq!(cpu.bus.read_byte(0xFFFF), Some(0b000_0001));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b1111_0001));
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn test_service_all_interrupts() {
         assert!(!cpu.halted);
 
         // Only the serviced interrupt is cleared.
-        assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b0001_1111 & !(1u8 << bit)));
+        assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b1111_1111 & !(1u8 << bit)));
 
         // IE must remain unchanged.
         assert_eq!(cpu.bus.read_byte(0xFFFF), Some(0b0001_1111));
@@ -174,7 +174,7 @@ fn test_service_first_stack_write_ignored() {
     assert!(!cpu.ime.1);
 
     // IF request is cleared.
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b0001_1110));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b1111_1110));
 
     // HALT is cleared.
     assert!(!cpu.halted);
@@ -211,7 +211,7 @@ fn test_service_second_stack_write_ignored() {
     assert!(!cpu.ime.1);
 
     // Timer request was cleared during service.
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b0001_1011));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b1111_1011));
 }
 
 #[test]
@@ -245,7 +245,7 @@ fn test_handle_no_pending_interrupts() {
     assert_eq!(cpu.sp, 0xD000);
     assert!(cpu.halted);
     assert!(cpu.ime.0);
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b0000_0100));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b1110_0100));
 }
 
 #[test]
@@ -267,7 +267,7 @@ fn test_handle_ime_disabled_wakes_halt() {
     assert!(!cpu.ime.0);
     assert_eq!(cpu.pc, 0xC123);
     assert_eq!(cpu.sp, 0xD000);
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b0000_0101));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b1110_0101));
 }
 
 #[test]
@@ -302,7 +302,7 @@ fn test_handle_services_highest_priority() {
     assert!(!cpu.halted);
 
     // Only VBlank request was cleared.
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b0001_0100));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0b1111_0100));
 
     // All interrupts remain enabled in IE.
     assert_eq!(cpu.bus.read_byte(0xFFFF), Some(0b0001_1111));
@@ -327,5 +327,5 @@ fn test_handle_services_interrupt_with_ignored_stack_write() {
     assert_eq!(cpu.sp, 0xFE9F);
     assert_eq!(cpu.bus.read_byte(0xFE9F), Some(0x23));
     assert!(!cpu.ime.0);
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0x00));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE0));
 }

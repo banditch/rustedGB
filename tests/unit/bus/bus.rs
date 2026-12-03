@@ -242,19 +242,19 @@ fn test_interrupt_registers_read_write() {
     let mut bus = Bus::default();
 
     assert_eq!(bus.read_byte(0xFFFF), Some(0));
-    assert_eq!(bus.read_byte(0xFF0F), Some(0));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0xE0));
 
     assert_eq!(bus.write_byte(0xFFFF, 0x1F), Some(()));
     assert_eq!(bus.write_byte(0xFF0F, 0x15), Some(()));
 
     assert_eq!(bus.read_byte(0xFFFF), Some(0x1F));
-    assert_eq!(bus.read_byte(0xFF0F), Some(0x15));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0xF5));
 
     // The registers must remain independent.
     assert_eq!(bus.write_byte(0xFFFF, 0x03), Some(()));
 
     assert_eq!(bus.read_byte(0xFFFF), Some(0x03));
-    assert_eq!(bus.read_byte(0xFF0F), Some(0x15));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0xF5));
 }
 
 #[test]
@@ -818,7 +818,7 @@ fn joypad_press_requests_interrupt() {
     bus.write_byte(0xFF00, 0x10);
     bus.press_button(Button::A);
 
-    assert_eq!(bus.read_byte(0xFF0F), Some(0x10));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0xF0));
 }
 
 #[test]
@@ -829,7 +829,7 @@ fn joypad_interrupt_preserves_other_interrupts() {
     bus.write_byte(0xFF00, 0x10);
     bus.press_button(Button::A);
 
-    assert_eq!(bus.read_byte(0xFF0F), Some(0x1F));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0xFF));
 }
 
 #[test]
@@ -841,7 +841,7 @@ fn joypad_unselected_button_does_not_interrupt() {
     bus.press_button(Button::A);
 
     assert_eq!(bus.read_byte(0xFF00), Some(0xEF));
-    assert_eq!(bus.read_byte(0xFF0F), Some(0x00));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0xE0));
 }
 
 #[test]
@@ -852,7 +852,7 @@ fn joypad_press_without_selection_does_not_interrupt() {
     bus.press_button(Button::A);
 
     assert_eq!(bus.read_byte(0xFF00), Some(0xFF));
-    assert_eq!(bus.read_byte(0xFF0F), Some(0x00));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0xE0));
 }
 
 #[test]
@@ -862,12 +862,12 @@ fn joypad_selection_requests_interrupt() {
     bus.write_byte(0xFF0F, 0x00);
     bus.press_button(Button::A);
 
-    assert_eq!(bus.read_byte(0xFF0F), Some(0x00));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0xE0));
 
     bus.write_byte(0xFF00, 0x10);
 
     assert_eq!(bus.read_byte(0xFF00), Some(0xDE));
-    assert_eq!(bus.read_byte(0xFF0F), Some(0x10));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0xF0));
 }
 
 #[test]
@@ -879,7 +879,7 @@ fn joypad_selection_interrupt_preserves_other_flags() {
     bus.write_byte(0xFF00, 0x20);
 
     assert_eq!(bus.read_byte(0xFF00), Some(0xEE));
-    assert_eq!(bus.read_byte(0xFF0F), Some(0x15));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0xF5));
 }
 
 #[test]
@@ -893,7 +893,7 @@ fn joypad_release_does_not_request_interrupt() {
     bus.release_button(Button::A);
 
     assert_eq!(bus.read_byte(0xFF00), Some(0xDF));
-    assert_eq!(bus.read_byte(0xFF0F), Some(0x00));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0xE0));
 }
 
 #[test]
@@ -905,7 +905,7 @@ fn joypad_release_preserves_pending_interrupt() {
     bus.press_button(Button::A);
     bus.release_button(Button::A);
 
-    assert_eq!(bus.read_byte(0xFF0F), Some(0x10));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0xF0));
 }
 
 #[test]
@@ -919,7 +919,7 @@ fn joypad_repeated_press_does_not_request_interrupt() {
     bus.press_button(Button::A);
 
     assert_eq!(bus.read_byte(0xFF00), Some(0xDE));
-    assert_eq!(bus.read_byte(0xFF0F), Some(0x00));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0xE0));
 }
 
 #[test]
@@ -933,7 +933,7 @@ fn joypad_repress_requests_new_interrupt() {
     bus.release_button(Button::A);
     bus.press_button(Button::A);
 
-    assert_eq!(bus.read_byte(0xFF0F), Some(0x10));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0xF0));
 }
 
 #[test]
@@ -947,7 +947,7 @@ fn joypad_shared_line_does_not_request_second_interrupt() {
     bus.press_button(Button::A);
 
     assert_eq!(bus.read_byte(0xFF00), Some(0xCE));
-    assert_eq!(bus.read_byte(0xFF0F), Some(0x00));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0xE0));
 
     bus.release_button(Button::Right);
 
@@ -956,7 +956,7 @@ fn joypad_shared_line_does_not_request_second_interrupt() {
     bus.release_button(Button::A);
 
     assert_eq!(bus.read_byte(0xFF00), Some(0xCF));
-    assert_eq!(bus.read_byte(0xFF0F), Some(0x00));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0xE0));
 }
 
 #[test]
@@ -972,12 +972,12 @@ fn joypad_input_is_independent_of_dma() {
     bus.press_button(Button::A);
 
     assert_eq!(bus.read_byte(0xFF00), Some(0xDE));
-    assert_eq!(bus.read_byte(0xFF0F), Some(0x10));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0xF0));
 
     bus.release_button(Button::A);
 
     assert_eq!(bus.read_byte(0xFF00), Some(0xDF));
-    assert_eq!(bus.read_byte(0xFF0F), Some(0x10));
+    assert_eq!(bus.read_byte(0xFF0F), Some(0xF0));
 }
 
 #[test]

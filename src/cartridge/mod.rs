@@ -94,7 +94,7 @@ impl Cartridge {
                         }
                     }
                     0x2..=0x3 => {
-                        if car.rom_size > 0x06 || !(0x2..=0x3).contains(&car.ram_size) {
+                        if car.rom_size > 0x06 || ![0x0, 0x2, 0x3].contains(&car.ram_size) {
                             return Err(error());
                         }
                     }
