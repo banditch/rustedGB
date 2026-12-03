@@ -3,6 +3,7 @@ mod controller;
 mod disassembler;
 mod menu;
 mod panels;
+mod serial_console;
 mod video;
 
 pub fn run() -> eframe::Result<()> {

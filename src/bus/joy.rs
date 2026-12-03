@@ -78,5 +78,5 @@ impl Joypad {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/cpu/joy.rs"]
+#[path = "../../tests/unit/bus/joy.rs"]
 mod joy;

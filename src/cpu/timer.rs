@@ -35,5 +35,5 @@ impl Timer for Cpu {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/cpu/timer.rs"]
+#[path = "../../tests/unit/bus/timer.rs"]
 mod timer;

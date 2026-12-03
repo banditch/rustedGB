@@ -1,10 +1,12 @@
 use crate::{bus::joy::Button, cartridge::Cartridge, cpu::Cpu};
 use eframe::egui::Key;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     path::{Path, PathBuf},
 };
 use ux::u2;
+
+pub const SERIAL_HISTORY_LIMIT: usize = 64 * 1024;
 
 pub const CLOCK_HZ: f64 = 4_194_304.0;
 pub const FRAME_CYCLES: u64 = 70_224;
@@ -252,6 +254,8 @@ pub struct Controller {
     pub frames: u64,
     pub breakpoints: BTreeSet<u16>,
     pub message: String,
+    pub serial_output: VecDeque<u8>,
+    pub serial_dropped: u64,
     pub display_dirty: bool,
     pub display_frame: [[u2; 160]; 144],
     save_path: Option<PathBuf>,
@@ -271,6 +275,8 @@ impl Default for Controller {
             frames: 0,
             breakpoints: BTreeSet::new(),
             message: "Open a ROM to begin".into(),
+            serial_output: VecDeque::new(),
+            serial_dropped: 0,
             display_dirty: true,
             display_frame: [[u2::new(0); 160]; 144],
             save_path: None,
@@ -389,6 +395,7 @@ impl Controller {
                     return false;
                 }
                 self.cpu = Cpu::frontend_load(cart);
+                self.clear_serial_output();
                 self.save_path = save_path;
                 self.rtc_path = rtc_path;
                 self.rom = Some(path.to_owned());
@@ -455,13 +462,30 @@ impl Controller {
         self.running = false;
         self.message = "Paused".into();
     }
+    pub fn clear_serial_output(&mut self) {
+        self.serial_output.clear();
+        self.serial_dropped = 0;
+        let _ = self.cpu.frontend_take_serial_output();
+    }
+    fn collect_serial_output(&mut self) {
+        let bytes = self.cpu.frontend_take_serial_output();
+        for byte in bytes {
+            if self.serial_output.len() == SERIAL_HISTORY_LIMIT {
+                self.serial_output.pop_front();
+                self.serial_dropped = self.serial_dropped.saturating_add(1);
+            }
+            self.serial_output.push_back(byte);
+        }
+    }
     fn execute(&mut self) -> Option<u8> {
         if self.rom.is_none() {
             return None;
         }
         let pc = self.cpu.frontend_pc();
         let was_stopped = self.cpu.frontend_status().2;
-        match self.cpu.frontend_step() {
+        let result = self.cpu.frontend_step();
+        self.collect_serial_output();
+        match result {
             Ok(cycles) if cycles > 0 => {
                 self.cycles += u64::from(cycles);
                 self.steps += 1;
@@ -571,6 +595,53 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn serial_fixture(path: &Path) {
+        let mut rom = vec![0; 0x8000];
+        // Send 'A', then loop forever while serial hardware advances.
+        let program = [0x3E, 0x41, 0xEA, 0x01, 0xFF, 0x3E, 0x81, 0xEA, 0x02, 0xFF, 0x18, 0xFE];
+        rom[0x100..0x100 + program.len()].copy_from_slice(&program);
+        std::fs::write(path, rom).unwrap();
+    }
+
+    #[test]
+    fn frontend_serial_capture_and_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("serial.gb");
+        serial_fixture(&path);
+        let mut core = Controller::default();
+        assert!(core.load(&path));
+        core.run();
+        core.run_budget(5000);
+        assert_eq!(core.serial_output.iter().copied().collect::<Vec<_>>(), b"A");
+        core.run_budget(5000);
+        assert_eq!(core.serial_output.len(), 1);
+        core.clear_serial_output();
+        assert!(core.serial_output.is_empty());
+        core.run_budget(5000);
+        assert!(core.serial_output.is_empty());
+    }
+
+    #[test]
+    fn frontend_serial_reset_and_failed_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("serial.gb");
+        serial_fixture(&path);
+        let mut core = Controller::default();
+        assert!(core.load(&path));
+        core.run();
+        core.run_budget(5000);
+        assert_eq!(core.serial_output.len(), 1);
+        assert!(!core.load(&dir.path().join("missing.gb")));
+        assert_eq!(core.serial_output.len(), 1);
+        core.reset();
+        assert!(core.serial_output.is_empty());
+        core.run();
+        core.run_budget(5000);
+        assert_eq!(core.serial_output.len(), 1);
+        assert!(core.close_rom());
+        assert!(core.serial_output.is_empty());
+    }
 
     #[test]
     fn frontend_expired_budget_yields_without_advancing() {

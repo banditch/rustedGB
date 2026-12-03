@@ -506,5 +506,5 @@ impl Cartridge {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/cpu/cartridge.rs"]
+#[path = "../../tests/unit/cartridge/cartridge.rs"]
 mod cartridge;
