@@ -3,5 +3,7 @@
 *.gb
 *.gbc
 
+!roms/frontend_demo.gb
+
 *.sav
 *.rtc
