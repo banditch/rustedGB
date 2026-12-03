@@ -209,13 +209,13 @@ fn test_unusable_memory_access() {
     assert_eq!(bus.write_byte(0xFE9F, 0x42), Some(()));
     assert_eq!(bus.read_byte(0xFE9F), Some(0x42));
 
-    // The unusable area remains unsupported.
+    // Reads are still unsupported; writes are ignored.
     for addr in [0xFEA0, 0xFEB0, 0xFEFF] {
         assert_eq!(bus.read_byte(addr), None);
-        assert_eq!(bus.write_byte(addr, 0x99), None);
+        assert_eq!(bus.write_byte(addr, 0x99), Some(()));
     }
 
-    // Rejected writes must not modify the last OAM byte.
+    // Ignored writes must not modify the last OAM byte.
     assert_eq!(bus.read_byte(0xFE9F), Some(0x42));
 }
 
@@ -223,19 +223,17 @@ fn test_unusable_memory_access() {
 fn test_unsupported_regions() {
     let mut bus = Bus::default();
 
-    // VRAM and OAM are no longer unsupported.
-    for addr in [0xA000, 0xBFFF, 0xFEA0, 0xFEFF, 0xFF7F] {
-        assert_eq!(
-            bus.read_byte(addr),
-            None,
-            "Address {addr:#06X} should be unsupported"
-        );
+    // ROM-only cartridges have no external RAM; unusable reads are still unsupported.
+    for addr in [0xA000, 0xBFFF, 0xFEA0, 0xFEFF] {
+        assert_eq!(bus.read_byte(addr), None);
+        assert_eq!(bus.write_byte(addr, 0x42), Some(()));
+    }
 
-        assert_eq!(
-            bus.write_byte(addr, 0x42),
-            None,
-            "Address {addr:#06X} should reject writes"
-        );
+    // Unimplemented I/O reads return FF and writes have no effect.
+    for addr in [0xFF03, 0xFF7E, 0xFF7F] {
+        assert_eq!(bus.read_byte(addr), Some(0xFF));
+        assert_eq!(bus.write_byte(addr, 0x42), Some(()));
+        assert_eq!(bus.read_byte(addr), Some(0xFF));
     }
 }
 
@@ -287,6 +285,7 @@ fn bus_with_rom(rom: Vec<u8>) -> Bus {
         dma: DirectMemoryAccess::default(),
         joy: Joypad::default(),
         serial: Serial::default(),
+        apu: Apu::default(),
     }
 }
 
@@ -325,7 +324,7 @@ fn test_bus_rom_write_protection() {
 
     let mut bus = bus_with_rom(rom);
 
-    assert_eq!(bus.write_byte(0x4000, 0xFF), None);
+    assert_eq!(bus.write_byte(0x4000, 0xFF), Some(()));
 
     // ROM must remain unchanged.
     assert_eq!(bus.read_byte(0x4000), Some(0x42));

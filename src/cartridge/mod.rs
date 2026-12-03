@@ -462,6 +462,7 @@ impl Cartridge {
                 }
                 _ => None,
             },
+            Mbc::RomOnly => Some(()),
             _ => None,
         }
     }

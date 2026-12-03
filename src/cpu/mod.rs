@@ -36,6 +36,7 @@ impl Cpu {
         self.tick(cycles);
         self.bus.ifreg |= self.bus.ppu.tick(cycles as u16);
         self.bus.ifreg |= self.bus.serial.tick(cycles as u16);
+        self.bus.apu.tick(cycles as u16);
         self.bus.tick_dma(cycles as u16);
     }
 

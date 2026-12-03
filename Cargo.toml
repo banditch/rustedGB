@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 ux = "0.1.6"
+rodio = { version = "0.20.1", default-features = false }
 
 [dev-dependencies]
 tempfile = "3.27.0"
