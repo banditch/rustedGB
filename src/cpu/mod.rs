@@ -102,9 +102,7 @@ impl Cpu {
         self.tick_components(self.t.0 - self.t.1);
         self.t.1 = self.t.0;
         self.bus.ppu.oam_read_corruption(addr);
-        if self.bus.dma.is_active() && !(0xFF80..=0xFFFE).contains(&addr)
-            || self.is_ppu_access_blocked(addr)
-        {
+        if self.bus.dma.cpu_access_blocked(addr) || self.is_ppu_access_blocked(addr) {
             Some(0xFF)
         } else {
             self.bus.read_byte(addr)
@@ -116,9 +114,7 @@ impl Cpu {
         self.tick_components(self.t.0 - self.t.1);
         self.t.1 = self.t.0;
         self.bus.ppu.oam_write_corruption(addr);
-        if self.bus.dma.is_active() && (!(0xFF80..=0xFFFE).contains(&addr) && addr != 0xFF46)
-            || self.is_ppu_access_blocked(addr)
-        {
+        if self.bus.dma.cpu_access_blocked(addr) || self.is_ppu_access_blocked(addr) {
             Some(())
         } else {
             self.bus.write_byte(addr, byte)
@@ -146,9 +142,7 @@ impl Cpu {
 
         self.bus.ppu.oam_read_idu_corruption(addr);
 
-        if self.bus.dma.is_active() && !(0xFF80..=0xFFFE).contains(&addr)
-            || self.is_ppu_access_blocked(addr)
-        {
+        if self.bus.dma.cpu_access_blocked(addr) || self.is_ppu_access_blocked(addr) {
             Some(0xFF)
         } else {
             self.bus.read_byte(addr)

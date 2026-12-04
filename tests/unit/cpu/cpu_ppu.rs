@@ -296,7 +296,7 @@ fn ppu_dma_bypasses_oam_restrictions() {
     // Start DMA from VRAM.
     assert_eq!(cpu.write_mem(DMA_REGISTER, 0x80), Some(()));
 
-    assert!(cpu.bus.dma.is_active());
+    assert!(!cpu.bus.dma.is_active());
 
     // DMA startup delay.
     cpu.read_mem(0xFF80).unwrap();
@@ -304,7 +304,7 @@ fn ppu_dma_bypasses_oam_restrictions() {
     assert_eq!(cpu.bus.read_byte(OAM_START), Some(0x34));
 
     // Advance DMA through CPU accesses to HRAM.
-    for _ in 0..3 {
+    for _ in 0..4 {
         cpu.read_mem(0xFF80).unwrap();
     }
 

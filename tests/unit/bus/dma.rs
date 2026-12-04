@@ -60,7 +60,7 @@ fn dma_full_transfer() {
 
     start_dma(&mut bus, 0xC0);
 
-    bus.tick_dma(644);
+    bus.tick_dma(648);
 
     for i in 0..OAM_SIZE {
         let expected = bus.read_byte(WRAM_START + i as u16).unwrap();
@@ -77,29 +77,23 @@ fn dma_full_transfer() {
 #[test]
 fn dma_initial_delay() {
     let mut bus = create_bus();
-
     fill_wram(&mut bus, WRAM_START, 0x01);
     clear_oam(&mut bus);
-
     start_dma(&mut bus, 0xC0);
 
-    // Starting DMA must not copy any bytes.
     assert_oam_prefix(&mut bus, 0, 0x01);
-
-    // Initial startup delay.
-    bus.tick_dma(4);
-
+    assert!(!bus.dma.is_active());
+    bus.tick_dma(7);
     assert_oam_prefix(&mut bus, 0, 0x01);
-
-    // The first byte is still incomplete.
-    bus.tick_dma(3);
-
-    assert_oam_prefix(&mut bus, 0, 0x01);
-
-    // First byte completed at T-cycle 8.
+    assert!(!bus.dma.cpu_access_blocked(OAM_START));
     bus.tick_dma(1);
-
+    assert!(bus.dma.is_active());
+    assert!(bus.dma.cpu_access_blocked(OAM_START));
     assert_oam_prefix(&mut bus, 1, 0x01);
+    bus.tick_dma(3);
+    assert_oam_prefix(&mut bus, 1, 0x01);
+    bus.tick_dma(1);
+    assert_oam_prefix(&mut bus, 2, 0x01);
 }
 
 #[test]
@@ -171,7 +165,7 @@ fn dma_multiple_bytes_per_tick() {
 
     start_dma(&mut bus, 0xC0);
 
-    // 4 startup cycles + 10 bytes * 4 cycles.
+    // First byte at T-cycle 8, then nine more every four cycles.
     bus.tick_dma(44);
 
     assert_oam_prefix(&mut bus, 10, 0x01);
@@ -193,7 +187,7 @@ fn dma_multiple_bytes_per_tick() {
 }
 
 #[test]
-fn dma_finishes_at_644_cycles() {
+fn dma_finishes_at_648_cycles() {
     let mut bus = create_bus();
 
     fill_wram(&mut bus, WRAM_START, 0x01);
@@ -211,7 +205,12 @@ fn dma_finishes_at_644_cycles() {
     bus.tick_dma(1);
 
     assert_oam_prefix(&mut bus, 160, 0x01);
+    assert!(bus.dma.is_active());
+    bus.tick_dma(3);
+    assert!(bus.dma.cpu_access_blocked(OAM_START));
+    bus.tick_dma(1);
     assert!(!bus.dma.is_active());
+    assert!(!bus.dma.cpu_access_blocked(OAM_START));
 
     // Modify OAM after DMA completion.
     let _ = bus.write_byte(OAM_START, 0xFF);
@@ -229,50 +228,42 @@ fn dma_finishes_at_644_cycles() {
 #[test]
 fn dma_restart() {
     let mut bus = create_bus();
-
     const SECOND_SOURCE: u16 = 0xD000;
 
     fill_wram(&mut bus, WRAM_START, 0x01);
     fill_wram(&mut bus, SECOND_SOURCE, 0x40);
     clear_oam(&mut bus);
-
     start_dma(&mut bus, 0xC0);
-
-    // Copy three bytes and leave two pending cycles.
     bus.tick_dma(18);
-
     assert_oam_prefix(&mut bus, 3, 0x01);
 
-    // Restart DMA from a different source.
     start_dma(&mut bus, 0xD0);
-
-    // Restarting DMA must not clear OAM.
     assert_oam_prefix(&mut bus, 3, 0x01);
+    assert!(bus.dma.is_active());
 
-    // The startup delay and cycle counter must reset.
+    // The old transfer continues during the restart delay.
     bus.tick_dma(7);
-
-    assert_oam_prefix(&mut bus, 3, 0x01);
-
-    // The new transfer starts at OAM index 0.
+    assert_oam_prefix(&mut bus, 5, 0x01);
+    assert!(bus.dma.cpu_access_blocked(OAM_START));
     bus.tick_dma(1);
+    assert!(bus.dma.is_active());
 
+    // First byte from the new source at the end of startup.
     assert_eq!(read_oam(&mut bus, 0), 0x40);
     assert_eq!(read_oam(&mut bus, 1), 0x02);
     assert_eq!(read_oam(&mut bus, 2), 0x03);
-    assert_eq!(read_oam(&mut bus, 3), EMPTY);
+    assert_eq!(read_oam(&mut bus, 3), 0x04);
+    assert_eq!(read_oam(&mut bus, 4), 0x05);
+    assert_eq!(read_oam(&mut bus, 5), EMPTY);
 
-    // Copy the second byte from the new source.
     bus.tick_dma(4);
-
-    assert_eq!(read_oam(&mut bus, 0), 0x40);
     assert_eq!(read_oam(&mut bus, 1), 0x41);
     assert_eq!(read_oam(&mut bus, 2), 0x03);
 
-    // Complete the remaining 158 bytes.
     bus.tick_dma(632);
-
     assert_oam_prefix(&mut bus, 160, 0x40);
+    assert!(bus.dma.is_active());
+    bus.tick_dma(4);
     assert!(!bus.dma.is_active());
 }
 
@@ -349,7 +340,7 @@ fn dma_unsupported_source_returns_ff() {
     bus.tick_dma(4);
 
     assert_eq!(read_oam(&mut bus, 0), EMPTY);
-    assert!(bus.dma.is_active());
+    assert!(!bus.dma.is_active());
 
     // The unsupported read must produce 0xFF.
     bus.tick_dma(4);
@@ -394,6 +385,8 @@ fn dma_unsupported_source_completes() {
     // Complete the final byte.
     bus.tick_dma(1);
 
+    assert!(bus.dma.is_active());
+    bus.tick_dma(4);
     assert!(!bus.dma.is_active());
 
     for i in 0..OAM_SIZE {
@@ -427,7 +420,7 @@ fn dma_cycle_accumulator_no_overflow() {
     bus.tick_dma(7);
 
     assert_oam_prefix(&mut bus, 0, 0x01);
-    assert!(bus.dma.is_active());
+    assert!(!bus.dma.is_active());
 
     // 7 + u16::MAX exceeds the capacity of a u16.
     bus.tick_dma(u16::MAX);
@@ -456,7 +449,7 @@ fn dma_cycle_accumulator_no_overflow() {
     assert_eq!(read_oam(&mut bus, 0), 0x40);
     assert_eq!(read_oam(&mut bus, 1), 0x02);
 
-    bus.tick_dma(636);
+    bus.tick_dma(640);
 
     assert_oam_prefix(&mut bus, 160, 0x40);
     assert!(!bus.dma.is_active());
