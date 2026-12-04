@@ -1,4 +1,11 @@
-use crate::{bus::Bus, bus::dma::DMA, cpu::interrupt::Interrupt, cpu::timer::Timer, reg::Register};
+use eframe::egui::Key::R;
+
+use crate::{
+    bus::{Bus, PostBootDmgBus, dma::DMA},
+    cartridge::Cartridge,
+    cpu::{interrupt::Interrupt, timer::Timer},
+    reg::{PostBootDmg, Register},
+};
 use std::io::{Error, ErrorKind};
 mod cb;
 mod frontend_access;
@@ -146,6 +153,19 @@ impl Cpu {
             Some(0xFF)
         } else {
             self.bus.read_byte(addr)
+        }
+    }
+
+    pub(super) fn post_boot_dmg(car: Cartridge) -> Cpu {
+        Cpu {
+            reg: Register::post(car.read_byte(0x14D).unwrap()),
+            bus: Bus::post(car),
+            pc: 0x0100,
+            sp: 0xFFFE,
+            halted: (false, false),
+            stopped: false,
+            ime: (false, false, IntAct::None),
+            t: (0x0, 0x0),
         }
     }
 }

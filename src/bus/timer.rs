@@ -1,12 +1,25 @@
+use crate::bus::PostBootDmg;
+
 #[derive(Debug, Default)]
-pub struct TimerData {
+pub struct Timer {
     pub div: u16,
     pub tima: (u8, Option<u8>, bool),
     pub tma: u8,
     pub tac: u8,
 }
 
-impl TimerData {
+impl PostBootDmg for Timer {
+    fn post() -> Timer {
+        Timer {
+            div: 0xABC8,
+            tima: (0x00, None, false),
+            tma: 0x00,
+            tac: 0x00,
+        }
+    }
+}
+
+impl Timer {
     pub fn inc_tima(&mut self) {
         if self.tima.1.is_some() {
             return;
@@ -35,7 +48,7 @@ impl TimerData {
     }
 
     pub fn write(&mut self, addr: u16, val: u8) {
-        fn div(timer: &mut TimerData) {
+        fn div(timer: &mut Timer) {
             let sig = timer.signal();
             timer.div = 0x0;
             if (sig, timer.signal()) == (true, false) {
@@ -43,7 +56,7 @@ impl TimerData {
             }
         }
 
-        fn tac(timer: &mut TimerData, val: u8) {
+        fn tac(timer: &mut Timer, val: u8) {
             let sig = timer.signal();
             timer.tac = val & 0x07;
             if (sig, timer.signal()) == (true, false) {

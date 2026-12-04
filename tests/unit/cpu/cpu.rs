@@ -784,3 +784,79 @@ fn test_halt_bug_ignores_unused_interrupt_bits() {
         assert_eq!(cpu.pc, 0xC001);
     }
 }
+
+// DMG post-boot initialization (without executing the boot ROM).
+fn post_boot_test_cartridge(checksum: u8) -> Cartridge {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("post_boot.gb");
+    let mut rom = vec![0u8; 32768];
+    // With all other header bytes zero, this makes the header checksum valid.
+    rom[0x134] = 0u8.wrapping_sub(25).wrapping_sub(checksum);
+    rom[0x14D] = checksum;
+    rom[0x150] = 0xA5;
+    std::fs::write(&path, rom).unwrap();
+    Cartridge::load(path.to_str().unwrap()).unwrap()
+}
+
+#[test]
+fn post_boot_cpu_zero_checksum() {
+    let cpu = Cpu::post_boot_dmg(post_boot_test_cartridge(0));
+    assert_eq!(cpu.reg.get_pair(u3::new(0)), 0x0180);
+    assert!(cpu.reg.flags.z);
+    assert!(!cpu.reg.flags.n);
+    assert!(!cpu.reg.flags.h);
+    assert!(!cpu.reg.flags.c);
+}
+
+#[test]
+fn post_boot_cpu_nonzero_checksum() {
+    for checksum in [1, 0x80, 0xFF] {
+        let cpu = Cpu::post_boot_dmg(post_boot_test_cartridge(checksum));
+        assert_eq!(cpu.reg.get_pair(u3::new(0)), 0x01B0);
+        assert!(cpu.reg.flags.z);
+        assert!(!cpu.reg.flags.n);
+        assert!(cpu.reg.flags.h);
+        assert!(cpu.reg.flags.c);
+    }
+}
+
+#[test]
+fn post_boot_cpu_state_and_cartridge() {
+    let cpu = Cpu::post_boot_dmg(post_boot_test_cartridge(0x42));
+    assert_eq!(cpu.reg.get_pair(u3::new(2)), 0x0013);
+    assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x00D8);
+    assert_eq!(cpu.reg.get_pair(u3::new(6)), 0x014D);
+    assert_eq!(cpu.pc, 0x0100);
+    assert_eq!(cpu.sp, 0xFFFE);
+    assert_eq!(cpu.halted, (false, false));
+    assert!(!cpu.stopped);
+    assert!(!cpu.ime.0 && !cpu.ime.1);
+    assert!(matches!(cpu.ime.2, IntAct::None));
+    assert_eq!(cpu.t, (0, 0));
+    assert_eq!(cpu.bus.read_byte(0x014D), Some(0x42));
+    assert_eq!(cpu.bus.read_byte(0x0150), Some(0xA5));
+}
+
+#[test]
+fn post_boot_div_first_transition() {
+    let mut cpu = Cpu::post_boot_dmg(post_boot_test_cartridge(0));
+    assert_eq!(cpu.bus.timer.div, 0xABC8);
+    cpu.tick_components(55);
+    assert_eq!(cpu.bus.read_byte(0xFF04), Some(0xAB));
+    cpu.tick_components(1);
+    assert_eq!(cpu.bus.timer.div, 0xAC00);
+    assert_eq!(cpu.bus.read_byte(0xFF04), Some(0xAC));
+    assert_eq!(cpu.bus.timer.tima, (0, None, false));
+}
+
+#[test]
+fn post_boot_frontend_uses_core_initialization() {
+    let cpu = Cpu::frontend_load(post_boot_test_cartridge(0));
+    assert_eq!(cpu.frontend_pairs(), [0x0180, 0x0013, 0x00D8, 0x014D]);
+    assert_eq!(cpu.frontend_pc(), 0x0100);
+    assert_eq!(cpu.frontend_sp(), 0xFFFE);
+    assert_eq!(cpu.frontend_status(), (false, false, false));
+    assert_eq!(cpu.frontend_bus().read_byte(0xFF40), Some(0x91));
+    assert_eq!(cpu.frontend_bus().read_byte(0xFF26), Some(0xF1));
+    assert_eq!(cpu.frontend_bus().read_byte(0x0150), Some(0xA5));
+}

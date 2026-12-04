@@ -282,11 +282,11 @@ fn bus_with_rom(rom: Vec<u8>) -> Bus {
         iereg: 0x00,
         ifreg: 0x00,
         ppu: PixelProcessingUnit::default(),
-        timer: TimerData::default(),
+        timer: Timer::default(),
         dma: DirectMemoryAccess::default(),
         joy: Joypad::default(),
         serial: Serial::default(),
-        apu: Apu::default(),
+        apu: AudioProccesingUnit::default(),
     }
 }
 
@@ -999,4 +999,81 @@ fn joypad_input_does_not_advance_hardware_cycles() {
     assert_eq!(bus.timer.tima.0, tima_before);
     assert_eq!(bus.ppu.ly, ly_before);
     assert_eq!(bus.ppu.stat, stat_before);
+}
+
+#[test]
+fn post_boot_interrupts_and_memory_policy() {
+    let bus = Bus::post(Cartridge::new());
+    assert_eq!(bus.ifreg, 1);
+    assert_eq!(bus.read_byte(0xFF0F), Some(0xE1));
+    assert_eq!(bus.read_byte(0xFFFF), Some(0));
+    // Deterministic emulator policy, not a hardware power-up guarantee.
+    assert!(bus.wram.iter().all(|&b| b == 0));
+    assert!(bus.hram.iter().all(|&b| b == 0));
+    assert!(!bus.dma.is_active());
+}
+
+#[test]
+fn post_boot_timer_registers() {
+    let bus = Bus::post(Cartridge::new());
+    assert_eq!(bus.timer.div, 0xABC8);
+    assert_eq!(bus.timer.tima, (0, None, false));
+    assert_eq!(bus.timer.tma, 0);
+    assert_eq!(bus.timer.tac, 0);
+    assert!(!bus.timer.signal());
+    for (addr, expected) in [(0xFF04, 0xAB), (0xFF05, 0), (0xFF06, 0), (0xFF07, 0xF8)] {
+        assert_eq!(bus.read_byte(addr), Some(expected), "{addr:04X}");
+    }
+}
+
+#[test]
+fn post_boot_joypad_and_serial() {
+    let mut bus = Bus::post(Cartridge::new());
+    assert_eq!(bus.read_byte(0xFF00), Some(0xCF));
+    assert_eq!(bus.read_byte(0xFF01), Some(0));
+    assert_eq!(bus.read_byte(0xFF02), Some(0x7E));
+    assert_eq!(bus.serial.tick(4096), 0);
+    assert!(bus.serial.take_output().is_empty());
+    assert_eq!(bus.ifreg, 1);
+}
+
+#[test]
+fn post_boot_ppu_registers() {
+    let mut bus = Bus::post(Cartridge::new());
+    for (addr, expected) in [
+        (0xFF40, 0x91), (0xFF41, 0x85), (0xFF42, 0), (0xFF43, 0),
+        (0xFF44, 0), (0xFF45, 0), (0xFF47, 0xFC), (0xFF48, 0xFF),
+        (0xFF49, 0xFF), (0xFF4A, 0), (0xFF4B, 0),
+    ] {
+        assert_eq!(bus.read_byte(addr), Some(expected), "{addr:04X}");
+    }
+    assert!(!bus.ppu.take_frame_ready());
+    assert!(!bus.ppu.stat_irq);
+}
+
+#[test]
+fn post_boot_apu_registers() {
+    let bus = Bus::post(Cartridge::new());
+    let expected = [
+        0x80, 0xBF, 0xF3, 0xFF, 0xBF, 0xFF, 0x3F, 0x00,
+        0xFF, 0xBF, 0x7F, 0xFF, 0x9F, 0xFF, 0xBF, 0xFF,
+        0xFF, 0x00, 0x00, 0xBF, 0x77, 0xF3, 0xF1,
+    ];
+    for (offset, value) in expected.into_iter().enumerate() {
+        let addr = 0xFF10 + offset as u16;
+        assert_eq!(bus.read_byte(addr), Some(value), "{addr:04X}");
+    }
+}
+
+#[test]
+fn post_boot_does_not_change_default() {
+    let _post = Bus::post(Cartridge::new());
+    let bus = Bus::default();
+    for (addr, expected) in [
+        (0xFF00, 0xFF), (0xFF04, 0), (0xFF0F, 0xE0),
+        (0xFF26, 0x70), (0xFF40, 0), (0xFF47, 0), (0xFFFF, 0),
+    ] {
+        assert_eq!(bus.read_byte(addr), Some(expected), "{addr:04X}");
+    }
+    assert_eq!(bus.timer.div, 0);
 }

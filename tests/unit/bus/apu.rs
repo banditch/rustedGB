@@ -1,12 +1,12 @@
 mod apu_tests {
-    use crate::bus::apu::Apu;
+    use crate::bus::apu::AudioProccesingUnit;
 
     use super::*;
 
     // Helpers
 
-    fn powered_apu() -> Apu {
-        let mut apu = Apu::default();
+    fn powered_apu() -> AudioProccesingUnit {
+        let mut apu = AudioProccesingUnit::default();
         apu.write_byte(0xFF26, 0x80).unwrap();
         apu
     }
@@ -15,7 +15,7 @@ mod apu_tests {
 
     #[test]
     fn test_default_state() {
-        let apu = Apu::default();
+        let apu = AudioProccesingUnit::default();
 
         assert_eq!(apu.registers, [0; 0x16]);
         assert_eq!(apu.wave_ram, [0; 0x10]);
@@ -26,7 +26,7 @@ mod apu_tests {
 
     #[test]
     fn test_default_register_values() {
-        let apu = Apu::default();
+        let apu = AudioProccesingUnit::default();
 
         let expected = [
             0x80, 0x3F, 0x00, 0xFF, 0xBF, 0xFF, 0x3F, 0x00, 0xFF, 0xBF, 0x7F, 0xFF, 0x9F, 0xFF,
@@ -128,7 +128,7 @@ mod apu_tests {
 
     #[test]
     fn test_power_on() {
-        let mut apu = Apu::default();
+        let mut apu = AudioProccesingUnit::default();
 
         apu.frame_step = 7;
 
@@ -211,7 +211,7 @@ mod apu_tests {
 
     #[test]
     fn test_repeated_power_off_preserves_off_state_writes() {
-        let mut apu = Apu::default();
+        let mut apu = AudioProccesingUnit::default();
 
         apu.write_byte(0xFF11, 0x15);
         apu.write_byte(0xFF16, 0x25);
@@ -258,7 +258,7 @@ mod apu_tests {
 
     #[test]
     fn test_nr52_unused_bits() {
-        let mut apu = Apu::default();
+        let mut apu = AudioProccesingUnit::default();
 
         for byte in 0u8..=255 {
             apu.write_byte(0xFF26, byte);
@@ -273,7 +273,7 @@ mod apu_tests {
 
     #[test]
     fn test_powered_off_register_write_restrictions() {
-        let mut apu = Apu::default();
+        let mut apu = AudioProccesingUnit::default();
 
         for addr in 0xFF10..=0xFF25 {
             for byte in 0u8..=255 {
@@ -297,7 +297,7 @@ mod apu_tests {
 
     #[test]
     fn test_powered_off_length_writes_survive_power_on() {
-        let mut apu = Apu::default();
+        let mut apu = AudioProccesingUnit::default();
 
         apu.write_byte(0xFF11, 0xD5);
         apu.write_byte(0xFF16, 0xE5);
@@ -316,7 +316,7 @@ mod apu_tests {
 
     #[test]
     fn test_wave_ram_default() {
-        let apu = Apu::default();
+        let apu = AudioProccesingUnit::default();
 
         for addr in 0xFF30..=0xFF3F {
             assert_eq!(apu.read_byte(addr), Some(0x00));
@@ -325,7 +325,7 @@ mod apu_tests {
 
     #[test]
     fn test_wave_ram_read_write_powered_off() {
-        let mut apu = Apu::default();
+        let mut apu = AudioProccesingUnit::default();
 
         for addr in 0xFF30..=0xFF3F {
             for byte in 0u8..=255 {
@@ -424,12 +424,12 @@ mod apu_tests {
 }
 
 mod apu_audio_tests {
-    use crate::bus::apu::{Apu, BUFFER_LIMIT};
+    use crate::bus::apu::{AudioProccesingUnit, BUFFER_LIMIT};
 
     use super::*;
 
-    fn powered() -> Apu {
-        let mut apu = Apu::default();
+    fn powered() -> AudioProccesingUnit {
+        let mut apu = AudioProccesingUnit::default();
         apu.write_byte(0xFF26, 0x80);
         apu
     }
@@ -640,7 +640,7 @@ mod apu_audio_tests {
 
     #[test]
     fn sample_rate_and_buffer_drain() {
-        let mut apu = Apu::default();
+        let mut apu = AudioProccesingUnit::default();
         for _ in 0..64 {
             apu.tick(65535);
         }

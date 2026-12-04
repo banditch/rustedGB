@@ -1,3 +1,5 @@
+use crate::bus::PostBootDmg;
+
 const READ_MASKS: [u8; 0x16] = [
     // Channel 1
     0x80, // FF10 - NR10
@@ -82,7 +84,7 @@ struct Channel {
 }
 
 #[derive(Debug, Default)]
-pub struct Apu {
+pub struct AudioProccesingUnit {
     registers: [u8; 0x16],
     wave_ram: [u8; 0x10],
     enabled: bool,
@@ -101,7 +103,30 @@ pub struct Apu {
     wave_access_cycles: u8,
 }
 
-impl Apu {
+impl PostBootDmg for AudioProccesingUnit {
+    fn post() -> Self {
+        let mut apu = Self::default();
+
+        apu.power_on();
+
+        apu.registers[0] = 0x00;
+        apu.registers[1] = 0x80;
+        apu.registers[2] = 0xF3;
+        apu.registers[3] = 0xC1;
+        apu.registers[4] = 0x07;
+
+        apu.registers[20] = 0x77;
+        apu.registers[21] = 0xF3;
+
+        apu.trigger(0);
+        apu.channels[0].volume = 0;
+        apu.channels[0].envelope_running = false;
+
+        apu
+    }
+}
+
+impl AudioProccesingUnit {
     pub fn read_byte(&self, addr: u16) -> Option<u8> {
         match addr {
             0xFF10..=0xFF25 => {

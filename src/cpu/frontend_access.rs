@@ -7,19 +7,8 @@ use std::io;
 use ux::u3;
 
 impl Cpu {
-    pub(crate) fn frontend_load(cartridge: Cartridge) -> Self {
-        let mut cpu = Self::default();
-        cpu.bus.install_cartridge(cartridge);
-        // DMG post-boot register convention; no boot ROM is executed.
-        cpu.reg.set_pair(u3::new(0), 0x01B0);
-        cpu.reg.update_flags();
-        cpu.reg.set_pair(u3::new(2), 0x0013);
-        cpu.reg.set_pair(u3::new(4), 0x00D8);
-        cpu.reg.set_pair(u3::new(6), 0x014D);
-        cpu.pc = 0x0100;
-        cpu.sp = 0xFFFE;
-        // Peripheral initialization intentionally remains the core's default.
-        cpu
+    pub(crate) fn frontend_load(car: Cartridge) -> Self {
+        Cpu::post_boot_dmg(car)
     }
     pub(crate) fn frontend_press_button(&mut self, button: Button) {
         self.bus.press_button(button);

@@ -1,11 +1,11 @@
 use crate::{
     bus::{
-        apu::Apu,
+        apu::AudioProccesingUnit,
         dma::DirectMemoryAccess,
         joy::{Button, Joypad},
         ppu::PixelProcessingUnit,
         serial::Serial,
-        timer::TimerData,
+        timer::Timer,
     },
     cartridge::Cartridge,
 };
@@ -38,11 +38,11 @@ pub struct Bus {
     pub iereg: u8,
     pub ifreg: u8,
     pub ppu: PixelProcessingUnit,
-    pub timer: TimerData,
+    pub timer: Timer,
     pub dma: DirectMemoryAccess,
     joy: Joypad,
     pub serial: Serial,
-    pub apu: Apu,
+    pub apu: AudioProccesingUnit,
 }
 
 impl Default for Bus {
@@ -54,11 +54,37 @@ impl Default for Bus {
             iereg: 0x0,
             ifreg: 0x0,
             ppu: PixelProcessingUnit::default(),
-            timer: TimerData::default(),
+            timer: Timer::default(),
             dma: DirectMemoryAccess::default(),
             joy: Joypad::default(),
             serial: Serial::default(),
-            apu: Apu::default(),
+            apu: AudioProccesingUnit::default(),
+        }
+    }
+}
+
+pub trait PostBootDmgBus {
+    fn post(car: Cartridge) -> Bus;
+}
+
+pub(super) trait PostBootDmg {
+    fn post() -> Self;
+}
+
+impl PostBootDmgBus for Bus {
+    fn post(car: Cartridge) -> Bus {
+        Bus {
+            car,
+            wram: [0x0; 8192],
+            hram: [0x0; 127],
+            iereg: 0x00,
+            ifreg: 0x01,
+            ppu: PixelProcessingUnit::post(),
+            timer: Timer::post(),
+            dma: DirectMemoryAccess::default(),
+            joy: Joypad::post(),
+            serial: Serial::post(),
+            apu: AudioProccesingUnit::post(),
         }
     }
 }

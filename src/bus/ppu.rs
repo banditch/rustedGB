@@ -1,5 +1,7 @@
 use ux::u2;
 
+use crate::bus::PostBootDmg;
+
 pub const SCREEN_WIDTH: usize = 160;
 pub const SCREEN_HEIGHT: usize = 144;
 
@@ -41,6 +43,20 @@ pub struct PixelProcessingUnit {
     bg_color_indices: [u2; SCREEN_WIDTH],
 
     ready: bool,
+}
+
+impl PostBootDmg for PixelProcessingUnit {
+    fn post() -> Self {
+        let mut ppu = PixelProcessingUnit::default();
+
+        ppu.lcdc = 0x91;
+        ppu.stat = 0x05;
+        ppu.bgp = 0xFC;
+        ppu.obp0 = 0xFF;
+        ppu.obp1 = 0xFF;
+
+        ppu
+    }
 }
 
 impl Default for PixelProcessingUnit {
