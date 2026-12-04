@@ -160,10 +160,10 @@ fn test_fetch_consecutive_bytes() {
 #[test]
 fn test_fetch_unsupported_address() {
     let mut cpu = Cpu::default();
-    cpu.pc = 0xFEA0;
+    cpu.pc = 0xA000;
 
     assert_eq!(cpu.fetch().unwrap_err().kind(), ErrorKind::InvalidData);
-    assert_eq!(cpu.pc, 0xFEA0);
+    assert_eq!(cpu.pc, 0xA000);
 }
 
 #[test]

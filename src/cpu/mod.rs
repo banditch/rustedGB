@@ -101,6 +101,7 @@ impl Cpu {
         self.t.0 += 0x4;
         self.tick_components(self.t.0 - self.t.1);
         self.t.1 = self.t.0;
+        self.bus.ppu.oam_read_corruption(addr);
         if self.bus.dma.is_active() && !(0xFF80..=0xFFFE).contains(&addr)
             || self.is_ppu_access_blocked(addr)
         {
@@ -114,7 +115,7 @@ impl Cpu {
         self.t.0 += 0x4;
         self.tick_components(self.t.0 - self.t.1);
         self.t.1 = self.t.0;
-
+        self.bus.ppu.oam_write_corruption(addr);
         if self.bus.dma.is_active() && (!(0xFF80..=0xFFFE).contains(&addr) && addr != 0xFF46)
             || self.is_ppu_access_blocked(addr)
         {
@@ -135,6 +136,22 @@ impl Cpu {
             0x8000..=0x9FFF => !self.bus.ppu.is_vram_accessible(),
             0xFE00..=0xFE9F => !self.bus.ppu.is_oam_accessible(),
             _ => false,
+        }
+    }
+
+    fn read_mem_idu(&mut self, addr: u16) -> Option<u8> {
+        self.t.0 += 4;
+        self.tick_components(self.t.0 - self.t.1);
+        self.t.1 = self.t.0;
+
+        self.bus.ppu.oam_read_idu_corruption(addr);
+
+        if self.bus.dma.is_active() && !(0xFF80..=0xFFFE).contains(&addr)
+            || self.is_ppu_access_blocked(addr)
+        {
+            Some(0xFF)
+        } else {
+            self.bus.read_byte(addr)
         }
     }
 }

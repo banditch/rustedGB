@@ -209,10 +209,11 @@ fn test_unusable_memory_access() {
     assert_eq!(bus.write_byte(0xFE9F, 0x42), Some(()));
     assert_eq!(bus.read_byte(0xFE9F), Some(0x42));
 
-    // Reads are still unsupported; writes are ignored.
+    // Unusable reads return a fixed value; writes are ignored.
     for addr in [0xFEA0, 0xFEB0, 0xFEFF] {
-        assert_eq!(bus.read_byte(addr), None);
+        assert_eq!(bus.read_byte(addr), Some(0xFF));
         assert_eq!(bus.write_byte(addr, 0x99), Some(()));
+        assert_eq!(bus.read_byte(addr), Some(0xFF));
     }
 
     // Ignored writes must not modify the last OAM byte.
@@ -223,8 +224,8 @@ fn test_unusable_memory_access() {
 fn test_unsupported_regions() {
     let mut bus = Bus::default();
 
-    // ROM-only cartridges have no external RAM; unusable reads are still unsupported.
-    for addr in [0xA000, 0xBFFF, 0xFEA0, 0xFEFF] {
+    // ROM-only cartridges have no external RAM.
+    for addr in [0xA000, 0xBFFF] {
         assert_eq!(bus.read_byte(addr), None);
         assert_eq!(bus.write_byte(addr, 0x42), Some(()));
     }
@@ -441,7 +442,7 @@ fn test_lcdc_enable_initializes_ppu_mode() {
 
     assert_eq!(bus.read_byte(0xFF40), Some(0x91));
     assert_eq!(bus.ppu.ly, 0);
-    assert_eq!(bus.ppu.t, 0);
+    assert_eq!(bus.ppu.t, 4);
     assert_eq!(bus.read_byte(0xFF41), Some(0x86));
 }
 
@@ -454,7 +455,7 @@ fn test_lcdc_writes_while_enabled_preserve_timing() {
     bus.ppu.tick(700);
 
     assert_eq!(bus.ppu.ly, 1);
-    assert_eq!(bus.ppu.t, 244);
+    assert_eq!(bus.ppu.t, 248);
     assert_eq!(bus.ppu.stat & 0x03, 3);
 
     // Changing other LCDC bits must not restart the PPU.
@@ -462,7 +463,7 @@ fn test_lcdc_writes_while_enabled_preserve_timing() {
 
     assert_eq!(bus.read_byte(0xFF40), Some(0x91));
     assert_eq!(bus.ppu.ly, 1);
-    assert_eq!(bus.ppu.t, 244);
+    assert_eq!(bus.ppu.t, 248);
     assert_eq!(bus.ppu.stat & 0x03, 3);
 }
 
@@ -478,7 +479,7 @@ fn test_lcdc_disable_resets_timing_without_clearing_memory() {
     bus.ppu.tick(700);
 
     assert_eq!(bus.ppu.ly, 1);
-    assert_eq!(bus.ppu.t, 244);
+    assert_eq!(bus.ppu.t, 248);
 
     // Disabling the LCD resets timing and enters mode 0.
     assert_eq!(bus.write_byte(0xFF40, 0x00), Some(()));

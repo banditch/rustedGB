@@ -71,6 +71,12 @@ impl Default for PixelProcessingUnit {
 }
 
 impl PixelProcessingUnit {
+    fn begin_scanline(&mut self) {
+        if self.ly < 144 && self.ly == self.wy {
+            self.window.1 = true;
+        }
+    }
+
     pub fn is_vram_accessible(&self) -> bool {
         self.stat & 0x03 != 3 || self.lcdc & 0x80 == 0
     }
@@ -90,7 +96,9 @@ impl PixelProcessingUnit {
             self.objects.1 = 0;
             self.ready = false;
             if new {
+                self.t = 4;
                 self.stat = (self.stat & 0xFC) | 0x2;
+                self.begin_scanline();
                 self.update_stat();
                 res = self.stat_req();
             } else {
@@ -151,10 +159,6 @@ impl PixelProcessingUnit {
                 0
             };
 
-            if mode == 0x2 && self.t == 0x0 && self.ly == self.wy {
-                self.window.1 = true;
-            }
-
             self.stat = (self.stat & !0x03) | mode;
 
             if self.stat_req() {
@@ -195,6 +199,7 @@ impl PixelProcessingUnit {
                 } else {
                     self.ly += 1;
                 }
+                self.begin_scanline();
                 self.update_stat();
                 if self.ly == 144 {
                     res |= 0x01;
@@ -266,6 +271,108 @@ impl PixelProcessingUnit {
         let res = self.ready;
         self.ready = false;
         res
+    }
+
+    fn oam_read_word(&self, offset: usize) -> u16 {
+        u16::from_le_bytes([self.oam[offset], self.oam[offset + 1]])
+    }
+
+    fn oam_write_word(&mut self, offset: usize, value: u16) {
+        let bytes = value.to_le_bytes();
+
+        self.oam[offset] = bytes[0];
+        self.oam[offset + 1] = bytes[1];
+    }
+
+    fn oam_corruption_row(&self) -> Option<usize> {
+        if self.lcdc & 0x80 == 0 || self.stat & 0x03 != 2 || self.ly >= 144 || self.t >= 80 {
+            return None;
+        }
+
+        let row = self.t as usize / 4;
+
+        if row == 0 {
+            return None;
+        }
+
+        Some(row * 8)
+    }
+
+    pub(crate) fn oam_write_corruption(&mut self, addr: u16) {
+        if !(0xFE00..=0xFEFF).contains(&addr) {
+            return;
+        }
+
+        let Some(row) = self.oam_corruption_row() else {
+            return;
+        };
+
+        let previous = row - 8;
+
+        let a = self.oam_read_word(row);
+        let b = self.oam_read_word(previous);
+        let c = self.oam_read_word(previous + 4);
+
+        let result = ((a ^ c) & (b ^ c)) ^ c;
+
+        self.oam_write_word(row, result);
+
+        self.oam.copy_within(previous + 2..previous + 8, row + 2);
+    }
+
+    pub(crate) fn oam_read_corruption(&mut self, addr: u16) {
+        if !(0xFE00..=0xFEFF).contains(&addr) {
+            return;
+        }
+
+        let Some(row) = self.oam_corruption_row() else {
+            return;
+        };
+
+        let previous = row - 8;
+
+        let a = self.oam_read_word(row);
+        let b = self.oam_read_word(previous);
+        let c = self.oam_read_word(previous + 4);
+
+        let result = b | (a & c);
+
+        self.oam_write_word(row, result);
+
+        self.oam.copy_within(previous + 2..previous + 8, row + 2);
+    }
+
+    pub(crate) fn oam_read_idu_corruption(&mut self, addr: u16) {
+        if !(0xFE00..=0xFEFF).contains(&addr) {
+            return;
+        }
+
+        let Some(row) = self.oam_corruption_row() else {
+            return;
+        };
+
+        // Skip the complex corruption on the first
+        // four rows and on the last row.
+        if (32..152).contains(&row) {
+            let previous = row - 8;
+            let older = row - 16;
+
+            let a = self.oam_read_word(older);
+            let b = self.oam_read_word(previous);
+            let c = self.oam_read_word(row);
+            let d = self.oam_read_word(previous + 4);
+
+            let result = (b & (a | c | d)) | (a & c & d);
+
+            self.oam_write_word(previous, result);
+
+            self.oam.copy_within(previous..previous + 8, row);
+
+            self.oam.copy_within(previous..previous + 8, older);
+        }
+
+        // Normal read corruption always follows.
+        self.oam_read_corruption(addr);
     }
 }
 

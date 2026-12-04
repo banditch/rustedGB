@@ -72,7 +72,7 @@ impl Bus {
             (0xC000, 0xDFFF) => Some(self.wram[(addr - 0xC000) as usize]), // WRAM
             (0xE000, 0xFDFF) => Some(self.wram[(addr - 0xE000) as usize]), // WRAM ECHO,
             (0xFE00, 0xFE9F) => Some(self.ppu.oam[(addr - 0xFE00) as usize]), // OAM,
-            (0xFEA0, 0xFEFF) => None,                     // UNUSABLE,
+            (0xFEA0, 0xFEFF) => Some(0xFF),               // UNUSABLE,
             (0xFF00, 0xFF7F) => match addr {
                 0xFF00 => Some(self.joy.read()),
                 0xFF01..=0xFF02 => self.serial.read_byte(addr),

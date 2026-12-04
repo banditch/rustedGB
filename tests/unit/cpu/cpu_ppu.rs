@@ -222,7 +222,7 @@ fn ppu_memory_access_mode_transition() {
     enable_lcd(&mut cpu);
 
     // Mode 2: four cycles before mode 3.
-    cpu.bus.ppu.tick(76);
+    cpu.bus.ppu.tick(72);
 
     assert_eq!(current_mode(&cpu), 2);
     assert!(cpu.bus.ppu.is_vram_accessible());
@@ -321,4 +321,141 @@ fn ppu_dma_bypasses_oam_restrictions() {
     assert_eq!(cpu.read_mem(OAM_START), Some(0xFF));
 
     assert!(cpu.bus.dma.is_active());
+}
+
+// OAM corruption at CPU M-cycle boundaries.
+fn cpu_oam_pattern() -> [u8; 160] {
+    std::array::from_fn(|i| (i as u8).wrapping_mul(73).wrapping_add(19))
+}
+
+fn cpu_oam_program(opcode: u8) -> Cpu {
+    let mut cpu = Cpu::default();
+    cpu.pc = 0xC000;
+    cpu.bus.write_byte(0xC000, opcode).unwrap();
+    cpu.bus.ppu.oam = cpu_oam_pattern();
+    enable_lcd(&mut cpu);
+    cpu.bus.ppu.tick(4);
+    assert_eq!(cpu.bus.ppu.t, 8);
+    cpu
+}
+
+#[test]
+fn cpu_oam_corruption_inc_dec_16() {
+    for (opcode, value, result) in [(0x13, 0xFEFF, 0xFF00), (0x1B, 0xFE00, 0xFDFF)] {
+        let mut cpu = cpu_oam_program(opcode);
+        cpu.reg.set_pair(ux::u3::new(4), value);
+        let mut expected = cpu_oam_pattern();
+        expected[32..40].copy_from_slice(&[0x2B, 0x7C, 0x7D, 0xC6, 0x0F, 0x58, 0xA1, 0xEA]);
+
+        assert_eq!(cpu.step().unwrap(), 8);
+        assert_eq!(cpu.bus.ppu.t, 16);
+        assert_eq!(cpu.bus.ppu.oam, expected);
+        assert_eq!(cpu.reg.get_pair(ux::u3::new(4)), result);
+    }
+}
+
+#[test]
+fn cpu_oam_corruption_push() {
+    let mut cpu = cpu_oam_program(0xC5);
+    cpu.sp = 0xFEF0;
+    let mut expected = cpu_oam_pattern();
+    expected[32..40].copy_from_slice(&[0x2B, 0x7C, 0x7D, 0xC6, 0x0F, 0x58, 0xA1, 0xEA]);
+    expected[40..48].copy_from_slice(&[0x2B, 0x5C, 0x7D, 0xC6, 0x0F, 0x58, 0xA1, 0xEA]);
+    expected[48..56].copy_from_slice(&[0x0B, 0x5C, 0x7D, 0xC6, 0x0F, 0x58, 0xA1, 0xEA]);
+
+    assert_eq!(cpu.step().unwrap(), 16);
+    assert_eq!(cpu.bus.ppu.t, 24);
+    assert_eq!(cpu.bus.ppu.oam, expected);
+    assert_eq!(cpu.sp, 0xFEEE);
+}
+
+#[test]
+fn cpu_oam_corruption_pop() {
+    let mut cpu = cpu_oam_program(0xC1);
+    cpu.sp = 0xFE00;
+    let mut expected = cpu_oam_pattern();
+    expected[16..24].copy_from_slice(&[0xAB, 0x7C, 0x7D, 0xC6, 0x0F, 0x58, 0xA1, 0xEA]);
+    expected[24..32].copy_from_slice(&[0xAB, 0x7C, 0x7D, 0xC6, 0x0F, 0x58, 0xA1, 0xEA]);
+    expected[32..40].copy_from_slice(&[0xAB, 0x7C, 0x7D, 0xC6, 0x0F, 0x58, 0xA1, 0xEA]);
+    expected[40..48].copy_from_slice(&[0xAB, 0x7C, 0x7D, 0xC6, 0x0F, 0x58, 0xA1, 0xEA]);
+
+    assert_eq!(cpu.step().unwrap(), 12);
+    assert_eq!(cpu.bus.ppu.t, 20);
+    assert_eq!(cpu.bus.ppu.oam, expected);
+    assert_eq!(cpu.sp, 0xFE02);
+    assert_eq!(cpu.reg.get_pair(ux::u3::new(2)), 0xFFFF);
+}
+
+#[test]
+fn cpu_oam_corruption_hl_read_idu() {
+    for (opcode, result) in [(0x2A, 0xFE01), (0x3A, 0xFDFF)] {
+        let mut cpu = cpu_oam_program(opcode);
+        cpu.reg.set_pair(ux::u3::new(6), 0xFE00);
+        let mut expected = cpu_oam_pattern();
+        expected[16..24].copy_from_slice(&[0xAB, 0x7C, 0x7D, 0xC6, 0x0F, 0x58, 0xA1, 0xEA]);
+        expected[24..32].copy_from_slice(&[0xAB, 0x7C, 0x7D, 0xC6, 0x0F, 0x58, 0xA1, 0xEA]);
+        expected[32..40].copy_from_slice(&[0xAB, 0x7C, 0x7D, 0xC6, 0x0F, 0x58, 0xA1, 0xEA]);
+
+        assert_eq!(cpu.step().unwrap(), 8);
+        assert_eq!(cpu.bus.ppu.t, 16);
+        assert_eq!(cpu.bus.ppu.oam, expected);
+        assert_eq!(cpu.reg.get_pair(ux::u3::new(6)), result);
+        assert_eq!(cpu.reg.get_reg(ux::u3::new(0)), 0xFF);
+    }
+}
+
+#[test]
+fn cpu_oam_corruption_hl_write_idu() {
+    for (opcode, result) in [(0x22, 0xFE01), (0x32, 0xFDFF)] {
+        let mut cpu = cpu_oam_program(opcode);
+        cpu.reg.set_pair(ux::u3::new(6), 0xFE00);
+        let mut expected = cpu_oam_pattern();
+        expected[32..40].copy_from_slice(&[0x2B, 0x7C, 0x7D, 0xC6, 0x0F, 0x58, 0xA1, 0xEA]);
+
+        assert_eq!(cpu.step().unwrap(), 8);
+        assert_eq!(cpu.bus.ppu.t, 16);
+        assert_eq!(cpu.bus.ppu.oam, expected);
+        assert_eq!(cpu.reg.get_pair(ux::u3::new(6)), result);
+    }
+}
+
+#[test]
+fn cpu_oam_corruption_plain_read() {
+    let mut cpu = cpu_oam_program(0x7E);
+    cpu.reg.set_pair(ux::u3::new(6), 0xFE00);
+    let mut expected = cpu_oam_pattern();
+    expected[32..40].copy_from_slice(&[0xEB, 0x7C, 0x7D, 0xC6, 0x0F, 0x58, 0xA1, 0xEA]);
+
+    assert_eq!(cpu.step().unwrap(), 8);
+    assert_eq!(cpu.bus.ppu.t, 16);
+    assert_eq!(cpu.bus.ppu.oam, expected);
+    assert_eq!(cpu.reg.get_reg(ux::u3::new(0)), 0xFF);
+}
+
+#[test]
+fn cpu_oam_corruption_plain_write() {
+    let mut cpu = cpu_oam_program(0x77);
+    cpu.reg.set_pair(ux::u3::new(6), 0xFE00);
+    let mut expected = cpu_oam_pattern();
+    expected[32..40].copy_from_slice(&[0x2B, 0x7C, 0x7D, 0xC6, 0x0F, 0x58, 0xA1, 0xEA]);
+
+    assert_eq!(cpu.step().unwrap(), 8);
+    assert_eq!(cpu.bus.ppu.t, 16);
+    assert_eq!(cpu.bus.ppu.oam, expected);
+}
+
+#[test]
+fn cpu_oam_corruption_inc_at_mode_boundary() {
+    for (initial_dot, corrupts) in [(72, false), (68, true)] {
+        let mut cpu = cpu_oam_program(0x13);
+        cpu.reg.set_pair(ux::u3::new(4), 0xFE00);
+        cpu.bus.ppu.tick(initial_dot - 8);
+        let mut expected = cpu_oam_pattern();
+        if corrupts {
+            expected[152..160].copy_from_slice(&[0x63, 0xB4, 0xB5, 0xFE, 0x47, 0x90, 0xD9, 0x22]);
+        }
+        assert_eq!(cpu.step().unwrap(), 8);
+        assert_eq!(cpu.bus.ppu.t, initial_dot + 8);
+        assert_eq!(cpu.bus.ppu.oam, expected);
+    }
 }

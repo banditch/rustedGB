@@ -307,7 +307,12 @@ fn indirect_load(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
                 "memory region not suported yet",
             ))?
     } else {
-        let val = cpu.read_mem(addr).ok_or(Error::new(
+        let val = if *byte == 0x2A || *byte == 0x3A {
+            cpu.read_mem_idu(addr)
+        } else {
+            cpu.read_mem(addr)
+        }
+        .ok_or(Error::new(
             ErrorKind::Unsupported,
             "memory region not suported yet",
         ))?;
@@ -320,6 +325,15 @@ fn indirect_load(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
 fn inc_dec_16(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     let (op, pair): (bool, u8) = (((byte & 0b00001000) >> 3) == 0, (byte & 0b00110000) >> 4);
     cpu.t.0 += 4;
+    cpu.tick_components(cpu.t.0 - cpu.t.1);
+    cpu.t.1 = cpu.t.0;
+    let addr = if pair == 0b11 {
+        cpu.sp
+    } else {
+        cpu.reg.get_pair(u3::new(2 + 2 * pair))
+    };
+
+    cpu.bus.ppu.oam_write_corruption(addr);
     match pair {
         0b00..=0b10 => Ok(cpu.reg.set_pair(
             u3::new(2 + 2 * pair),
@@ -453,6 +467,11 @@ fn arithmetic_unit(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
 
 fn stack_op(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     fn push(cpu: &mut Cpu, reg: u3) -> Result<(), Error> {
+        cpu.t.0 += 4;
+        cpu.tick_components(cpu.t.0 - cpu.t.1);
+        cpu.t.1 = cpu.t.0;
+        cpu.bus.ppu.oam_write_corruption(cpu.sp);
+
         cpu.sp = cpu.sp.wrapping_sub(1);
         cpu.write_mem(cpu.sp, cpu.reg.get_reg(reg))
             .ok_or(Error::new(
@@ -465,12 +484,11 @@ fn stack_op(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
                 ErrorKind::Unsupported,
                 "memory region not suported yet",
             ))?;
-        cpu.t.0 += 4;
         Ok(())
     }
     fn pop(cpu: &mut Cpu, reg: u3) -> Result<(), Error> {
         let mut byte: u16 = 0x0;
-        byte |= cpu.read_mem(cpu.sp).ok_or(Error::new(
+        byte |= cpu.read_mem_idu(cpu.sp).ok_or(Error::new(
             ErrorKind::Unsupported,
             "memory region not suported yet",
         ))? as u16;

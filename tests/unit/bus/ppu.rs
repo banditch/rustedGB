@@ -1061,7 +1061,7 @@ fn bg_render_at_mode3_end() {
     ppu.bgp = 0xE4;
     ppu.vram[0x0000] = 0xFF;
 
-    ppu.tick(251);
+    ppu.tick(247);
 
     assert_eq!(ppu.stat & 0x03, 3);
     assert_eq!(ppu.framebuffer[0][0], u2::new(0));
@@ -1096,7 +1096,7 @@ fn bg_render_multiple_scanlines_and_vblank() {
     ppu.vram[0x0004] = 0xFF;
     ppu.vram[0x0005] = 0xFF;
 
-    ppu.tick(456 * 2 + 252);
+    ppu.tick(456 * 2 + 248);
 
     assert_eq!(ppu.ly, 2);
     assert_eq!(ppu.t, 252);
@@ -1433,7 +1433,7 @@ fn window_y_trigger_at_mode2_start() {
 
     assert_eq!(ppu.window, (0, false));
 
-    ppu.tick(456);
+    ppu.tick(452);
 
     assert_eq!(ppu.ly, 1);
     assert!(!ppu.window.1);
@@ -1473,7 +1473,7 @@ fn window_render_after_background() {
     // Window tile: color 2.
     ppu.vram[0x0011] = 0xFF;
 
-    ppu.tick(251);
+    ppu.tick(247);
 
     assert_eq!(ppu.window.0, 0);
     assert_eq!(ppu.framebuffer[0][60], u2::new(0));
@@ -1506,7 +1506,8 @@ fn window_reset_on_lcd_toggle() {
 
     ppu.set_lcdc(0xB1);
 
-    assert_eq!(ppu.window, (0, false));
+    // LY matches WY at LCD enable.
+    assert_eq!(ppu.window, (0, true));
 }
 
 #[test]
@@ -2230,7 +2231,7 @@ fn obj_tick_selection_and_rendering() {
     write_object_tile_row(&mut ppu, 1, 0, 0xFF, 0xFF);
 
     // Before the end of mode 2.
-    ppu.tick(79);
+    ppu.tick(75);
 
     assert_eq!(ppu.objects.1, 0);
     assert_eq!(ppu.stat & 0x03, 2);
@@ -2354,7 +2355,7 @@ fn frame_ready_on_vblank_entry() {
 
     // Advance to one T-cycle before VBlank.
     ppu.tick(456 * 72);
-    ppu.tick(456 * 72 - 1);
+    ppu.tick(456 * 72 - 5);
 
     assert_eq!(ppu.ly, 143);
     assert_eq!(ppu.t, 455);
@@ -2444,4 +2445,135 @@ fn frame_ready_reset_on_lcd_toggle() {
     ppu.tick(456 * 72);
     ppu.tick(456 * 72);
     assert!(ppu.take_frame_ready());
+}
+
+// OAM corruption regression tests.
+fn corruption_pattern() -> [u8; 160] {
+    std::array::from_fn(|i| (i as u8).wrapping_mul(73).wrapping_add(19))
+}
+
+fn corruption_ppu(dot: u16) -> PixelProcessingUnit {
+    let mut ppu = enabled_ppu();
+    ppu.oam = corruption_pattern();
+    ppu.tick(dot);
+    ppu
+}
+
+#[test]
+fn oam_corruption_write() {
+    let mut ppu = corruption_ppu(16);
+    let mut expected = corruption_pattern();
+    expected[32..40].copy_from_slice(&[0x2B, 0x7C, 0x7D, 0xC6, 0x0F, 0x58, 0xA1, 0xEA]);
+
+    ppu.oam_write_corruption(0xFEFF);
+
+    assert_eq!(ppu.oam, expected);
+}
+
+#[test]
+fn oam_corruption_read() {
+    let mut ppu = corruption_ppu(16);
+    let mut expected = corruption_pattern();
+    expected[32..40].copy_from_slice(&[0xEB, 0x7C, 0x7D, 0xC6, 0x0F, 0x58, 0xA1, 0xEA]);
+
+    ppu.oam_read_corruption(0xFE00);
+
+    assert_eq!(ppu.oam, expected);
+}
+
+#[test]
+fn oam_corruption_read_idu() {
+    let mut ppu = corruption_ppu(16);
+    let mut expected = corruption_pattern();
+    expected[16..24].copy_from_slice(&[0xAB, 0x7C, 0x7D, 0xC6, 0x0F, 0x58, 0xA1, 0xEA]);
+    expected[24..32].copy_from_slice(&[0xAB, 0x7C, 0x7D, 0xC6, 0x0F, 0x58, 0xA1, 0xEA]);
+    expected[32..40].copy_from_slice(&[0xAB, 0x7C, 0x7D, 0xC6, 0x0F, 0x58, 0xA1, 0xEA]);
+
+    ppu.oam_read_idu_corruption(0xFEA0);
+
+    assert_eq!(ppu.oam, expected);
+}
+
+#[test]
+fn oam_corruption_read_idu_early_row() {
+    let mut ppu = corruption_ppu(12);
+    let mut expected = corruption_pattern();
+    expected[24..32].copy_from_slice(&[0xE3, 0xFC, 0x35, 0x7E, 0xC7, 0x10, 0x59, 0xA2]);
+
+    ppu.oam_read_idu_corruption(0xFE00);
+
+    assert_eq!(ppu.oam, expected);
+}
+
+#[test]
+fn oam_corruption_read_idu_last_row() {
+    let mut ppu = corruption_ppu(76);
+    let mut expected = corruption_pattern();
+    expected[152..160].copy_from_slice(&[0x63, 0xFC, 0xB5, 0xFE, 0x47, 0x90, 0xD9, 0x22]);
+
+    ppu.oam_read_idu_corruption(0xFE00);
+
+    assert_eq!(ppu.oam, expected);
+}
+
+#[test]
+fn oam_corruption_write_first_eligible_row() {
+    let mut ppu = corruption_ppu(4);
+    let mut expected = corruption_pattern();
+    expected[8..16].copy_from_slice(&[0x13, 0x84, 0xA5, 0xEE, 0x37, 0x80, 0xC9, 0x12]);
+
+    ppu.oam_write_corruption(0xFE00);
+
+    assert_eq!(ppu.oam, expected);
+}
+
+#[test]
+fn oam_corruption_write_last_eligible_row() {
+    let mut ppu = corruption_ppu(79);
+    let mut expected = corruption_pattern();
+    expected[152..160].copy_from_slice(&[0x63, 0xB4, 0xB5, 0xFE, 0x47, 0x90, 0xD9, 0x22]);
+
+    ppu.oam_write_corruption(0xFE00);
+
+    assert_eq!(ppu.oam, expected);
+}
+
+#[test]
+fn oam_corruption_protects_first_row_and_other_modes() {
+    for dot in [0, 3, 80, 251, 252, 455] {
+        let mut ppu = corruption_ppu(dot);
+        ppu.oam_write_corruption(0xFE00);
+        ppu.oam_read_corruption(0xFE00);
+        ppu.oam_read_idu_corruption(0xFE00);
+        assert_eq!(ppu.oam, corruption_pattern(), "dot {dot}");
+    }
+
+    let mut ppu = corruption_ppu(16);
+    ppu.tick(456 * 72 - 16);
+    ppu.tick(456 * 72); // Enter VBlank.
+    ppu.oam_write_corruption(0xFE00);
+    ppu.oam_read_corruption(0xFE00);
+    ppu.oam_read_idu_corruption(0xFE00);
+    assert_eq!(ppu.oam, corruption_pattern());
+}
+
+#[test]
+fn oam_corruption_ignores_addresses_outside_range() {
+    for addr in [0x0000, 0xFDFF, 0xFF00, 0xFFFF] {
+        let mut ppu = corruption_ppu(16);
+        ppu.oam_write_corruption(addr);
+        ppu.oam_read_corruption(addr);
+        ppu.oam_read_idu_corruption(addr);
+        assert_eq!(ppu.oam, corruption_pattern(), "address {addr:04X}");
+    }
+}
+
+#[test]
+fn oam_corruption_disabled_lcd() {
+    let mut ppu = corruption_ppu(16);
+    ppu.set_lcdc(0);
+    ppu.oam_write_corruption(0xFE00);
+    ppu.oam_read_corruption(0xFE00);
+    ppu.oam_read_idu_corruption(0xFE00);
+    assert_eq!(ppu.oam, corruption_pattern());
 }
