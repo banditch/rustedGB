@@ -558,6 +558,8 @@ fn uncond_ret(cpu: &mut Cpu) -> Result<(), Error> {
 }
 
 fn uncond_call(cpu: &mut Cpu) -> Result<(), Error> {
+    cpu.t.0 += 4;
+
     let (low, high): (u8, u8) = (cpu.fetch()?, cpu.fetch()?);
 
     cpu.sp = cpu.sp.wrapping_sub(1);
@@ -575,7 +577,6 @@ fn uncond_call(cpu: &mut Cpu) -> Result<(), Error> {
 
     cpu.pc = (high as u16) << 8 | low as u16;
 
-    cpu.t.0 += 4;
     Ok(())
 }
 

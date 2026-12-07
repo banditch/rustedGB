@@ -615,7 +615,7 @@ impl DebuggerPanels {
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Grid::new("ppu_regs").striped(true).show(ui, |ui| {
                 for (name, value) in [
-                    ("LCDC", p.lcdc),
+                    ("lcdc.0", p.lcdc.0),
                     ("STAT", p.stat),
                     ("LY", p.ly),
                     ("LYC", p.lyc),
@@ -656,12 +656,12 @@ impl DebuggerPanels {
         let p = &core.cpu.frontend_bus().ppu;
         let tiles = self.tab == Tab::Tiles;
         let background = self.tab == Tab::Background;
-        let map = if p.lcdc & (if background { 0x08 } else { 0x40 }) == 0 {
+        let map = if p.lcdc.0 & (if background { 0x08 } else { 0x40 }) == 0 {
             0x1800
         } else {
             0x1C00
         };
-        let unsigned = p.lcdc & 0x10 != 0;
+        let unsigned = p.lcdc.0 & 0x10 != 0;
         ui.horizontal_wrapped(|ui| {
             if tiles {
                 mono(ui, "384 tiles · 16 × 24 · $8000–$97FF");
@@ -830,7 +830,7 @@ impl DebuggerPanels {
                 ui.heading(
                     RichText::new(if background { "BACKGROUND" } else { "WINDOW" }).monospace(),
                 );
-                let enabled = p.lcdc & 1 != 0 && (background || p.lcdc & 0x20 != 0);
+                let enabled = p.lcdc.0 & 1 != 0 && (background || p.lcdc.0 & 0x20 != 0);
                 mono(ui, if enabled { "Enabled" } else { "Disabled" });
                 mono(ui, format!("BGP ${:02X}", p.bgp));
                 if background {
@@ -846,7 +846,7 @@ impl DebuggerPanels {
     }
     fn oam(&mut self, ui: &mut Ui, core: &Controller) {
         let p = &core.cpu.frontend_bus().ppu;
-        let height = if p.lcdc & 4 != 0 { 16 } else { 8 };
+        let height = if p.lcdc.0 & 4 != 0 { 16 } else { 8 };
         egui::ScrollArea::both().show(ui, |ui| {
             egui::Grid::new("oam_grid").striped(true).show(ui, |ui| {
                 for h in [

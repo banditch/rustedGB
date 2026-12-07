@@ -489,7 +489,7 @@ impl Controller {
             Ok(cycles) if cycles > 0 => {
                 self.cycles += u64::from(cycles);
                 self.steps += 1;
-                let lcd_on = self.cpu.frontend_bus().ppu.lcdc & 0x80 != 0;
+                let lcd_on = self.cpu.frontend_bus().ppu.lcdc.0 & 0x80 != 0;
                 if lcd_on != self.lcd_on {
                     self.display_dirty = true;
                     self.lcd_on = lcd_on;

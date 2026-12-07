@@ -18,7 +18,7 @@ pub struct PixelProcessingUnit {
     pub vram: [u8; 8192],
     pub oam: [u8; 160],
 
-    pub lcdc: u8,
+    pub lcdc: (u8, bool),
     pub stat: u8,
     pub scx: u8,
     pub scy: u8,
@@ -43,13 +43,15 @@ pub struct PixelProcessingUnit {
     bg_color_indices: [u2; SCREEN_WIDTH],
 
     ready: bool,
+
+    mode3_end: u16,
 }
 
 impl PostBootDmg for PixelProcessingUnit {
     fn post() -> Self {
         let mut ppu = PixelProcessingUnit::default();
 
-        ppu.lcdc = 0x91;
+        ppu.lcdc.0 = 0x91;
         ppu.stat = 0x05;
         ppu.bgp = 0xFC;
         ppu.obp0 = 0xFF;
@@ -64,7 +66,7 @@ impl Default for PixelProcessingUnit {
         PixelProcessingUnit {
             vram: [0x0; 8192],
             oam: [0x0; 160],
-            lcdc: 0x0,
+            lcdc: (0x0, false),
             stat: 0x4,
             scx: 0x0,
             scy: 0x0,
@@ -82,6 +84,7 @@ impl Default for PixelProcessingUnit {
             framebuffer: [[u2::new(0); SCREEN_WIDTH]; SCREEN_HEIGHT],
             bg_color_indices: [u2::new(0); SCREEN_WIDTH],
             ready: false,
+            mode3_end: 0xFE,
         }
     }
 }
@@ -94,18 +97,33 @@ impl PixelProcessingUnit {
     }
 
     pub fn is_vram_accessible(&self) -> bool {
-        self.stat & 0x03 != 3 || self.lcdc & 0x80 == 0
+        if self.lcdc.0 & 0x80 == 0 || self.ly >= 144 {
+            return true;
+        }
+
+        let start = if self.lcdc.1 { 82 } else { 80 };
+
+        self.t < start || self.t >= self.mode3_end
     }
 
     pub fn is_oam_accessible(&self) -> bool {
-        self.stat & 0x03 < 2 || self.lcdc & 0x80 == 0
+        if self.lcdc.0 & 0x80 == 0 || self.ly >= 144 {
+            return true;
+        }
+
+        if self.lcdc.1 {
+            self.t < 82 || self.t >= self.mode3_end
+        } else {
+            self.t >= self.mode3_end
+        }
     }
 
     pub fn set_lcdc(&mut self, byte: u8) -> bool {
-        let (new, lc): (bool, bool) = (byte & 0x80 != 0, self.lcdc & 0x80 != 0);
+        let (new, lc): (bool, bool) = (byte & 0x80 != 0, self.lcdc.0 & 0x80 != 0);
         let mut res = false;
-        self.lcdc = byte;
+        self.lcdc.0 = byte;
         if new != lc {
+            self.lcdc.1 = new;
             self.window = (0, false);
             self.t = 0;
             self.ly = 0;
@@ -113,13 +131,14 @@ impl PixelProcessingUnit {
             self.ready = false;
             if new {
                 self.t = 4;
-                self.stat = (self.stat & 0xFC) | 0x2;
+                self.stat &= 0xFC;
                 self.begin_scanline();
+                self.mode3_end = self.calculate_mode3_end();
                 self.update_stat();
                 res = self.stat_req();
             } else {
                 self.stat = self.stat & 0xFC;
-                self.stat_irq = false;
+                self.mode3_end = 0xFE;
                 self.update_stat();
             }
         }
@@ -127,23 +146,33 @@ impl PixelProcessingUnit {
     }
 
     pub fn stat_req(&mut self) -> bool {
-        if self.lcdc & 0x80 == 0 {
-            self.stat_irq = false;
+        if self.lcdc.0 & 0x80 == 0 {
             return false;
         }
         let mode = self.stat & 0x03;
         let res;
-        let sig: bool = (self.stat & 0x8 != 0 && mode == 0)
+        let sig: bool = (self.stat & 0x08 != 0 && self.ly < 144 && self.t >= self.mode3_end - 2)
             || (self.stat & 0x10 != 0 && mode == 1)
-            || (self.stat & 0x20 != 0 && mode == 2)
-            || (self.stat & 0x40 != 0 && self.lyc == self.ly);
+            || (self.stat & 0x20 != 0
+                && !self.lcdc.1
+                && ((self.ly < 144 && self.t < 80) || (self.ly == 144 && self.t < 4)))
+            || (self.stat & 0x40 != 0 && self.stat & 0x04 != 0);
         res = !self.stat_irq && sig;
         self.stat_irq = sig;
         return res;
     }
 
     fn update_stat(&mut self) {
-        if self.ly == self.lyc {
+        if self.lcdc.0 & 0x80 == 0 {
+            return;
+        }
+        if self.ly == self.lyc
+            && !(!self.lcdc.1
+                && self.lcdc.0 & 0x80 != 0
+                && self.ly > 0
+                && self.ly < 144
+                && self.t < 4)
+        {
             self.stat |= 0x4
         } else {
             self.stat &= !0x4
@@ -156,8 +185,7 @@ impl PixelProcessingUnit {
     }
 
     pub fn tick(&mut self, cycles: u16) -> u8 {
-        if self.lcdc & 0x80 == 0 {
-            self.stat_irq = false;
+        if self.lcdc.0 & 0x80 == 0 {
             return 0;
         }
 
@@ -165,17 +193,24 @@ impl PixelProcessingUnit {
         let mut remaining = cycles as u32;
 
         loop {
+            let mode3_start = 82;
+            let mode3_end = self.mode3_end - 1;
+
             let mode: u8 = if self.ly >= 144 {
                 1
-            } else if self.t < 80 {
-                2
-            } else if self.t < 252 {
+            } else if !self.lcdc.1 && self.t < 4 {
+                0
+            } else if self.t < mode3_start {
+                if self.lcdc.1 { 0 } else { 2 }
+            } else if self.t < mode3_end {
                 3
             } else {
                 0
             };
 
             self.stat = (self.stat & !0x03) | mode;
+
+            self.update_stat();
 
             if self.stat_req() {
                 res |= 0x02;
@@ -186,8 +221,12 @@ impl PixelProcessingUnit {
             }
 
             let next_boundary: u16 = match mode {
-                2 => 80,
-                3 => 252,
+                0 if !self.lcdc.1 && self.t < 4 => 4,
+                0 if self.lcdc.1 && self.t < mode3_start => mode3_start,
+                1 if self.ly == 144 && self.t < 4 => 4,
+                2 => mode3_start,
+                3 if self.t < mode3_end - 2 => mode3_end - 2,
+                3 => mode3_end,
                 _ => 456,
             };
 
@@ -196,18 +235,23 @@ impl PixelProcessingUnit {
             self.t += advance as u16;
             remaining -= advance;
 
-            if mode == 0x2 && self.t == 80 {
+            if mode == 0x2 && self.t == mode3_start {
                 self.select_objects();
                 self.sort_objects();
             }
 
-            if mode == 0x3 && self.t == 252 {
+            if self.ly < 144 && self.t == mode3_start {
+                self.mode3_end = self.calculate_mode3_end();
+            }
+
+            if mode == 0x3 && self.t == mode3_end {
                 self.render_bg_scanline();
                 self.render_window_scanline();
                 self.render_object_scanline();
             }
 
             if self.t == 456 {
+                self.lcdc.1 = false;
                 self.t = 0;
                 if self.ly == 153 {
                     self.ly = 0;
@@ -227,7 +271,7 @@ impl PixelProcessingUnit {
     }
 
     fn tile_data_address(&self, tile_id: u8) -> u16 {
-        if self.lcdc & 0x10 != 0 {
+        if self.lcdc.0 & 0x10 != 0 {
             0x8000 + tile_id as u16 * 16
         } else {
             //SIGNED
@@ -257,7 +301,11 @@ impl PixelProcessingUnit {
     }
 
     fn bg_tile_map_address(&self) -> u16 {
-        return if self.lcdc & 0x8 == 0 { 0x9800 } else { 0x9C00 };
+        return if self.lcdc.0 & 0x8 == 0 {
+            0x9800
+        } else {
+            0x9C00
+        };
     }
 
     fn get_tile_id(&self, map_address: u16, tile_x: u8, tile_y: u8) -> u8 {
@@ -272,7 +320,7 @@ impl PixelProcessingUnit {
     }
 
     fn window_tile_map_address(&self) -> u16 {
-        return if self.lcdc & 0x40 == 0 {
+        return if self.lcdc.0 & 0x40 == 0 {
             0x9800
         } else {
             0x9C00
@@ -301,7 +349,7 @@ impl PixelProcessingUnit {
     }
 
     fn oam_corruption_row(&self) -> Option<usize> {
-        if self.lcdc & 0x80 == 0 || self.stat & 0x03 != 2 || self.ly >= 144 || self.t >= 80 {
+        if self.lcdc.0 & 0x80 == 0 || self.stat & 0x03 != 2 || self.ly >= 144 || self.t >= 80 {
             return None;
         }
 
@@ -390,6 +438,58 @@ impl PixelProcessingUnit {
         // Normal read corruption always follows.
         self.oam_read_corruption(addr);
     }
+
+    pub fn is_oam_writable(&self) -> bool {
+        if self.lcdc.0 & 0x80 == 0 || self.ly >= 144 {
+            return true;
+        }
+
+        if self.lcdc.1 {
+            self.t < 82 || self.t >= self.mode3_end
+        } else {
+            self.t < 4 || (80..82).contains(&self.t) || self.t >= self.mode3_end
+        }
+    }
+
+    pub fn is_vram_writable(&self) -> bool {
+        if self.lcdc.0 & 0x80 == 0 || self.ly >= 144 {
+            return true;
+        }
+
+        self.t < 82 || self.t >= self.mode3_end
+    }
+
+    fn object_penalty(&self) -> u16 {
+        if self.lcdc.0 & 0x02 == 0 {
+            return 0;
+        }
+
+        let mut penalty = 0;
+        let mut previous_tile = None;
+
+        for obj in &self.objects.0[..self.objects.1] {
+            if obj.x >= 168 {
+                continue;
+            }
+
+            let x = obj.x as u16 + self.scx as u16;
+            let tile = x / 8;
+
+            penalty += 6;
+
+            if previous_tile != Some(tile) {
+                penalty += 5u16.saturating_sub(x % 8);
+            }
+
+            previous_tile = Some(tile);
+        }
+
+        penalty
+    }
+
+    fn calculate_mode3_end(&self) -> u16 {
+        254 + (self.scx & 0x07) as u16 + self.object_penalty()
+    }
 }
 
 impl PixelProcessingUnit {
@@ -398,7 +498,7 @@ impl PixelProcessingUnit {
             return;
         }
 
-        if self.lcdc & 0x1 == 0 {
+        if self.lcdc.0 & 0x1 == 0 {
             self.framebuffer[self.ly as usize].fill(u2::new(0));
             self.bg_color_indices.fill(u2::new(0));
             return;
@@ -420,8 +520,8 @@ impl PixelProcessingUnit {
 
     fn render_window_scanline(&mut self) {
         if self.ly as usize >= SCREEN_HEIGHT
-            || self.lcdc & 0x1 == 0
-            || self.lcdc & 0x20 == 0
+            || self.lcdc.0 & 0x1 == 0
+            || self.lcdc.0 & 0x20 == 0
             || !self.window.1
         {
             return;
@@ -450,7 +550,7 @@ impl PixelProcessingUnit {
     }
 
     fn render_object_scanline(&mut self) {
-        if self.ly as usize >= SCREEN_HEIGHT || self.lcdc & 0x2 == 0 {
+        if self.ly as usize >= SCREEN_HEIGHT || self.lcdc.0 & 0x2 == 0 {
             return;
         }
 
@@ -514,7 +614,7 @@ impl OBJ for PixelProcessingUnit {
     }
 
     fn object_height(&self) -> u8 {
-        return if self.lcdc & 0x4 == 0 { 0x8 } else { 0x10 };
+        return if self.lcdc.0 & 0x4 == 0 { 0x8 } else { 0x10 };
     }
 
     fn is_object_on_scanline(&self, obj: &Object) -> bool {

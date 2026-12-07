@@ -121,7 +121,7 @@ impl Cpu {
         self.tick_components(self.t.0 - self.t.1);
         self.t.1 = self.t.0;
         self.bus.ppu.oam_write_corruption(addr);
-        if self.bus.dma.cpu_access_blocked(addr) || self.is_ppu_access_blocked(addr) {
+        if self.bus.dma.cpu_access_blocked(addr) || self.is_ppu_write_blocked(addr) {
             Some(())
         } else {
             self.bus.write_byte(addr, byte)
@@ -138,6 +138,14 @@ impl Cpu {
         match addr {
             0x8000..=0x9FFF => !self.bus.ppu.is_vram_accessible(),
             0xFE00..=0xFE9F => !self.bus.ppu.is_oam_accessible(),
+            _ => false,
+        }
+    }
+
+    fn is_ppu_write_blocked(&self, addr: u16) -> bool {
+        match addr {
+            0x8000..=0x9FFF => !self.bus.ppu.is_vram_writable(),
+            0xFE00..=0xFE9F => !self.bus.ppu.is_oam_writable(),
             _ => false,
         }
     }

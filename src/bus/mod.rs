@@ -108,7 +108,7 @@ impl Bus {
                 0xFF07 => Some(self.timer.tac | 0xF8),
                 0xFF0F => Some(self.ifreg | 0xE0),
                 0xFF10..=0xFF3F => self.apu.read_byte(addr),
-                0xFF40 => Some(self.ppu.lcdc),
+                0xFF40 => Some(self.ppu.lcdc.0),
                 0xFF41 => Some(self.ppu.stat | 0x80),
                 0xFF42 => Some(self.ppu.scy),
                 0xFF43 => Some(self.ppu.scx),

@@ -1,5 +1,3 @@
-use std::io::Error;
-
 use crate::cpu::Cpu;
 
 pub(super) trait Timer {
