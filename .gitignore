@@ -9,3 +9,7 @@
 *.rtc
 
 .DS_Store
+
+/dist/
+/icon.iconset/
+/icon.icns
