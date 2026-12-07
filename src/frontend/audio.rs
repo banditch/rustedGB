@@ -1,8 +1,13 @@
 //! Host playback is deliberately separate from emulated audio timing.
 use rodio::{OutputStream, Sink, Source};
-use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 const SAMPLE_RATE: u32 = 48_000;
+#[cfg(test)]
 const CLOCK_HZ: u64 = 4_194_304;
 const MAX_FRAMES: usize = 5_760; // 120 ms of software buffering.
 const START_FRAMES: usize = 1_920; // 40 ms of pre-roll.
@@ -14,9 +19,12 @@ struct PlaybackQueue {
 }
 
 impl PlaybackQueue {
+    #[cfg(test)]
     fn cycle_budget(&self) -> u64 {
         // Leave room for sample phase rounding and the last CPU instruction.
-        let free = MAX_FRAMES.saturating_sub(self.frames.len()).saturating_sub(4);
+        let free = MAX_FRAMES
+            .saturating_sub(self.frames.len())
+            .saturating_sub(4);
         free as u64 * CLOCK_HZ / u64::from(SAMPLE_RATE)
     }
 
@@ -61,10 +69,18 @@ impl Iterator for PlaybackSource {
 }
 
 impl Source for PlaybackSource {
-    fn current_frame_len(&self) -> Option<usize> { None }
-    fn channels(&self) -> u16 { 2 }
-    fn sample_rate(&self) -> u32 { SAMPLE_RATE }
-    fn total_duration(&self) -> Option<Duration> { None }
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> u16 {
+        2
+    }
+    fn sample_rate(&self) -> u32 {
+        SAMPLE_RATE
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
 }
 
 pub(super) struct AudioOutput {
@@ -79,20 +95,26 @@ impl AudioOutput {
         let sink = Sink::try_new(&handle)?;
         sink.set_volume(0.35);
         let queue = Arc::new(Mutex::new(PlaybackQueue::default()));
-        sink.append(PlaybackSource { queue: Arc::clone(&queue), right: None });
-        Ok(Self { queue, _sink: sink, _stream: stream })
-    }
-
-    pub(super) fn cycle_budget(&self) -> u64 {
-        self.queue.lock().unwrap().cycle_budget()
+        sink.append(PlaybackSource {
+            queue: Arc::clone(&queue),
+            right: None,
+        });
+        Ok(Self {
+            queue,
+            _sink: sink,
+            _stream: stream,
+        })
     }
 
     pub(super) fn submit(&mut self, samples: Vec<f32>) {
-        // The producer is throttled before emulation, not after producing samples.
-        // Never discard a batch merely because the playback queue is busy.
+        // Bound playback latency without letting the audio device slow the CPU.
         debug_assert_eq!(samples.len() % 2, 0);
         let mut queue = self.queue.lock().unwrap();
-        queue.frames.extend(samples.chunks_exact(2).map(|s| [s[0], s[1]]));
+        queue
+            .frames
+            .extend(samples.chunks_exact(2).map(|s| [s[0], s[1]]));
+        let overflow = queue.frames.len().saturating_sub(MAX_FRAMES);
+        queue.frames.drain(..overflow);
     }
 
     pub(super) fn clear(&mut self) {
@@ -110,7 +132,8 @@ mod tests {
         q.frames.push_back([0.25, -0.5]);
         assert_eq!(q.next_frame(), [0.0; 2]);
         assert_eq!(q.frames.len(), 1);
-        q.frames.extend(std::iter::repeat_n([0.5, 0.75], START_FRAMES - 1));
+        q.frames
+            .extend(std::iter::repeat_n([0.5, 0.75], START_FRAMES - 1));
         assert_eq!(q.next_frame(), [0.25, -0.5]);
         assert_eq!(q.next_frame(), [0.5, 0.75]);
     }
@@ -121,7 +144,9 @@ mod tests {
         assert!(q.cycle_budget() > CLOCK_HZ / 10);
         q.frames.resize(MAX_FRAMES, [0.0; 2]);
         assert_eq!(q.cycle_budget(), 0);
-        for _ in 0..480 { q.next_frame(); }
+        for _ in 0..480 {
+            q.next_frame();
+        }
         let budget = q.cycle_budget();
         assert!(budget > 0);
         assert!(budget * u64::from(SAMPLE_RATE) / CLOCK_HZ <= 476);
@@ -131,7 +156,9 @@ mod tests {
     fn audio_underrun_rebuffers_without_discarding() {
         let mut q = PlaybackQueue::default();
         q.frames.resize(START_FRAMES, [0.25, 0.5]);
-        for _ in 0..START_FRAMES { assert_eq!(q.next_frame(), [0.25, 0.5]); }
+        for _ in 0..START_FRAMES {
+            assert_eq!(q.next_frame(), [0.25, 0.5]);
+        }
         assert_eq!(q.next_frame(), [0.0; 2]);
         q.frames.push_back([0.75, -0.25]);
         assert_eq!(q.next_frame(), [0.0; 2]);
@@ -152,7 +179,11 @@ mod tests {
     #[test]
     fn audio_source_keeps_stereo_order() {
         let queue = Arc::new(Mutex::new(PlaybackQueue::default()));
-        queue.lock().unwrap().frames.resize(START_FRAMES, [0.25, -0.5]);
+        queue
+            .lock()
+            .unwrap()
+            .frames
+            .resize(START_FRAMES, [0.25, -0.5]);
         let mut source = PlaybackSource { queue, right: None };
         assert_eq!(source.next(), Some(0.25));
         assert_eq!(source.next(), Some(-0.5));

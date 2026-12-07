@@ -1,4 +1,4 @@
-use crate::cpu::IntAct;
+use crate::cpu::{IntAct, interrupt::Interrupt};
 
 use super::{Cpu, cb::cb_prefix};
 use std::io::{Error, ErrorKind};
@@ -32,12 +32,11 @@ pub(super) fn write_operand(cpu: &mut Cpu, opr: u3, val: u8) -> Result<(), Error
 }
 
 pub trait Instructor {
-    fn decode(&mut self) -> Result<(), Error>;
+    fn decode(&mut self, byte: u8) -> Result<(), Error>;
 }
 
 impl Instructor for Cpu {
-    fn decode(&mut self) -> Result<(), Error> {
-        let byte = self.fetch()?;
+    fn decode(&mut self, byte: u8) -> Result<(), Error> {
         let mut int: IntAct = IntAct::None;
         match byte {
             0x00 => Ok(()),
@@ -68,7 +67,14 @@ impl Instructor for Cpu {
                     "instruction is not suported yet",
                 )),
             },
-            0x76 => Ok(self.halted = true),
+            0x76 => {
+                if !self.ime.0 && !self.pending()?.is_empty() {
+                    self.halted.1 = true;
+                } else {
+                    self.halted.0 = true
+                }
+                Ok(())
+            }
             0x40..=0x7F => load_register(self, &byte),
             0x80..=0xBF => arithmetic_unit(self, &byte),
             0xC9 => uncond_ret(self),
@@ -300,7 +306,12 @@ fn indirect_load(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
                 "memory region not suported yet",
             ))?
     } else {
-        let val = cpu.read_mem(addr).ok_or(Error::new(
+        let val = if *byte == 0x2A || *byte == 0x3A {
+            cpu.read_mem_idu(addr)
+        } else {
+            cpu.read_mem(addr)
+        }
+        .ok_or(Error::new(
             ErrorKind::Unsupported,
             "memory region not suported yet",
         ))?;
@@ -313,6 +324,15 @@ fn indirect_load(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
 fn inc_dec_16(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     let (op, pair): (bool, u8) = (((byte & 0b00001000) >> 3) == 0, (byte & 0b00110000) >> 4);
     cpu.t.0 += 4;
+    cpu.tick_components(cpu.t.0 - cpu.t.1);
+    cpu.t.1 = cpu.t.0;
+    let addr = if pair == 0b11 {
+        cpu.sp
+    } else {
+        cpu.reg.get_pair(u3::new(2 + 2 * pair))
+    };
+
+    cpu.bus.ppu.oam_write_corruption(addr);
     match pair {
         0b00..=0b10 => Ok(cpu.reg.set_pair(
             u3::new(2 + 2 * pair),
@@ -446,6 +466,11 @@ fn arithmetic_unit(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
 
 fn stack_op(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
     fn push(cpu: &mut Cpu, reg: u3) -> Result<(), Error> {
+        cpu.t.0 += 4;
+        cpu.tick_components(cpu.t.0 - cpu.t.1);
+        cpu.t.1 = cpu.t.0;
+        cpu.bus.ppu.oam_write_corruption(cpu.sp);
+
         cpu.sp = cpu.sp.wrapping_sub(1);
         cpu.write_mem(cpu.sp, cpu.reg.get_reg(reg))
             .ok_or(Error::new(
@@ -458,12 +483,11 @@ fn stack_op(cpu: &mut Cpu, byte: &u8) -> Result<(), Error> {
                 ErrorKind::Unsupported,
                 "memory region not suported yet",
             ))?;
-        cpu.t.0 += 4;
         Ok(())
     }
     fn pop(cpu: &mut Cpu, reg: u3) -> Result<(), Error> {
         let mut byte: u16 = 0x0;
-        byte |= cpu.read_mem(cpu.sp).ok_or(Error::new(
+        byte |= cpu.read_mem_idu(cpu.sp).ok_or(Error::new(
             ErrorKind::Unsupported,
             "memory region not suported yet",
         ))? as u16;
@@ -533,6 +557,8 @@ fn uncond_ret(cpu: &mut Cpu) -> Result<(), Error> {
 }
 
 fn uncond_call(cpu: &mut Cpu) -> Result<(), Error> {
+    cpu.t.0 += 4;
+
     let (low, high): (u8, u8) = (cpu.fetch()?, cpu.fetch()?);
 
     cpu.sp = cpu.sp.wrapping_sub(1);
@@ -550,7 +576,6 @@ fn uncond_call(cpu: &mut Cpu) -> Result<(), Error> {
 
     cpu.pc = (high as u16) << 8 | low as u16;
 
-    cpu.t.0 += 4;
     Ok(())
 }
 

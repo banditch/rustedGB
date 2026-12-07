@@ -14,6 +14,33 @@ pub struct Register {
     pub flags: Flags,
 }
 
+pub trait PostBootDmg {
+    fn post(sum: u8) -> Register;
+}
+
+impl PostBootDmg for Register {
+    fn post(sum: u8) -> Register {
+        Register {
+            reg: [
+                0x01,
+                if sum == 0 { 0x80 } else { 0xB0 },
+                0x00,
+                0x13,
+                0x00,
+                0xD8,
+                0x01,
+                0x4D,
+            ],
+            flags: Flags {
+                z: true,
+                n: false,
+                h: sum != 0x0,
+                c: sum != 0x0,
+            },
+        }
+    }
+}
+
 impl Register {
     pub fn get_reg(&self, idx: u3) -> u8 {
         self.reg[usize::from(u8::from(idx))]

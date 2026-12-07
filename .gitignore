@@ -7,3 +7,5 @@
 
 *.sav
 *.rtc
+
+.DS_Store

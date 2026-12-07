@@ -10,7 +10,8 @@ impl Bus {
         self.car.save_rtc(path)
     }
 
-    pub(crate) fn install_cartridge(&mut self, cartridge: Cartridge) {
+    pub(crate) fn install_cartridge(&mut self, mut cartridge: Cartridge) {
+        cartridge.use_rtc_cycle_clock();
         self.car = cartridge;
     }
 }

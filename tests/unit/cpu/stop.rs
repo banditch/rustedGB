@@ -30,7 +30,7 @@ fn test_stop_enters_stopped_state() {
     assert_eq!(cpu.step().unwrap(), 4);
 
     assert!(cpu.stopped);
-    assert!(!cpu.halted);
+    assert!(!cpu.halted.0);
 }
 
 #[test]
@@ -204,7 +204,7 @@ fn test_stop_wake_independent_of_ie_and_ime() {
     assert_eq!(cpu.pc, 0xC003);
 
     // Joypad interrupt remains pending.
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0x10));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xF0));
 }
 
 #[test]
@@ -237,7 +237,7 @@ fn test_stop_services_joypad_interrupt_on_wake() {
     assert_eq!(cpu.bus.read_byte(0xFFFD), Some(0xC0));
 
     // Interrupt acknowledged.
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0x00));
+    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE0));
 }
 
 #[test]

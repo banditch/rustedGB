@@ -1,5 +1,4 @@
 use crate::{bus::joy::Button, cartridge::Cartridge, cpu::Cpu};
-use eframe::egui::Key;
 use std::{
     collections::{BTreeSet, VecDeque},
     path::{Path, PathBuf},
@@ -34,6 +33,54 @@ pub const JOYPAD_BUTTONS: [Button; 8] = [
     Button::Select,
     Button::Start,
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    ArrowRight,
+    ArrowLeft,
+    ArrowUp,
+    ArrowDown,
+    Space,
+    Enter,
+    Backspace,
+    Tab,
+    Num0,
+    Num1,
+    Num2,
+    Num3,
+    Num4,
+    Num5,
+    Num6,
+    Num7,
+    Num8,
+    Num9,
+    A,
+    B,
+    C,
+    D,
+    E,
+    F,
+    G,
+    H,
+    I,
+    J,
+    K,
+    L,
+    M,
+    N,
+    O,
+    P,
+    Q,
+    R,
+    S,
+    T,
+    U,
+    V,
+    W,
+    X,
+    Y,
+    Z,
+}
 
 const SUPPORTED_KEYS: [Key; 44] = [
     Key::ArrowRight,
@@ -150,7 +197,6 @@ pub struct InputConfig {
     pub bindings: [(Button, Key); 8],
     pub pressed: [bool; 8],
     pub remapping: Option<Button>,
-    blocked_key: Option<Key>,
 }
 
 impl Default for InputConfig {
@@ -159,7 +205,6 @@ impl Default for InputConfig {
             bindings: JOYPAD_BUTTONS.map(|button| (button, default_binding(button))),
             pressed: [false; 8],
             remapping: None,
-            blocked_key: None,
         }
     }
 }
@@ -186,55 +231,9 @@ impl InputConfig {
         }
         self.bindings[index].1 = key;
     }
-    pub fn sample(&mut self, ctx: &eframe::egui::Context) -> [(Button, bool); 8] {
-        ctx.input(|i| {
-            // A key used for rebinding must be released before it becomes gameplay input.
-            if i.focused && self.blocked_key.is_some_and(|key| !i.key_down(key)) {
-                self.blocked_key = None;
-            }
-            let active = i.focused
-                && !i.modifiers.command
-                && !i.modifiers.ctrl
-                && !i.modifiers.alt
-                && self.remapping.is_none();
-            JOYPAD_BUTTONS.map(|b| {
-                let key = self.key_for(b);
-                (
-                    b,
-                    active && self.blocked_key != Some(key) && i.key_down(key),
-                )
-            })
-        })
-    }
-    pub fn capture_binding(&mut self, ctx: &eframe::egui::Context) {
-        let Some(button) = self.remapping else {
-            return;
-        };
-        if ctx.input_mut(|i| i.focused && i.consume_key(eframe::egui::Modifiers::NONE, Key::Escape))
-        {
-            self.remapping = None;
-        } else if let Some(key) = Self::supported_keys().iter().copied().find(|&key| {
-            ctx.input(|i| {
-                i.focused
-                    && !i.modifiers.command
-                    && !i.modifiers.ctrl
-                    && !i.modifiers.alt
-                    && !i.modifiers.shift
-                    && i.key_pressed(key)
-            })
-        }) {
-            ctx.input_mut(|i| {
-                i.consume_key(eframe::egui::Modifiers::NONE, key);
-            });
-            self.set_binding(button, key);
-            self.blocked_key = Some(key);
-            self.remapping = None;
-        }
-    }
     pub fn reset_defaults(&mut self) {
         self.bindings = JOYPAD_BUTTONS.map(|b| (b, default_binding(b)));
         self.remapping = None;
-        self.blocked_key = None;
     }
     pub fn is_pressed(&self, button: Button) -> bool {
         self.pressed[Self::index(button)]
@@ -489,7 +488,7 @@ impl Controller {
             Ok(cycles) if cycles > 0 => {
                 self.cycles += u64::from(cycles);
                 self.steps += 1;
-                let lcd_on = self.cpu.frontend_bus().ppu.lcdc & 0x80 != 0;
+                let lcd_on = self.cpu.frontend_bus().ppu.lcdc.0 & 0x80 != 0;
                 if lcd_on != self.lcd_on {
                     self.display_dirty = true;
                     self.lcd_on = lcd_on;
@@ -599,7 +598,9 @@ mod tests {
     fn serial_fixture(path: &Path) {
         let mut rom = vec![0; 0x8000];
         // Send 'A', then loop forever while serial hardware advances.
-        let program = [0x3E, 0x41, 0xEA, 0x01, 0xFF, 0x3E, 0x81, 0xEA, 0x02, 0xFF, 0x18, 0xFE];
+        let program = [
+            0x3E, 0x41, 0xEA, 0x01, 0xFF, 0x3E, 0x81, 0xEA, 0x02, 0xFF, 0x18, 0xFE,
+        ];
         rom[0x100..0x100 + program.len()].copy_from_slice(&program);
         std::fs::write(path, rom).unwrap();
     }

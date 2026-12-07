@@ -212,7 +212,7 @@ fn halt_entry_and_idle_cycles() {
     cpu.pc = START;
     cpu.bus.write_byte(START, 0x76); // HALT
     assert_eq!(cpu.step().unwrap(), 4);
-    assert!(cpu.halted);
+    assert!(cpu.halted.0);
     assert_eq!(cpu.step().unwrap(), 4);
     assert_eq!(cpu.t.0, 4);
     assert_eq!(cpu.pc, START + 1);

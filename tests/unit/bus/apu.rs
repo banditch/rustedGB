@@ -1,12 +1,12 @@
 mod apu_tests {
-    use crate::bus::apu::Apu;
+    use crate::bus::apu::AudioProccesingUnit;
 
     use super::*;
 
     // Helpers
 
-    fn powered_apu() -> Apu {
-        let mut apu = Apu::default();
+    fn powered_apu() -> AudioProccesingUnit {
+        let mut apu = AudioProccesingUnit::default();
         apu.write_byte(0xFF26, 0x80).unwrap();
         apu
     }
@@ -15,7 +15,7 @@ mod apu_tests {
 
     #[test]
     fn test_default_state() {
-        let apu = Apu::default();
+        let apu = AudioProccesingUnit::default();
 
         assert_eq!(apu.registers, [0; 0x16]);
         assert_eq!(apu.wave_ram, [0; 0x10]);
@@ -26,7 +26,7 @@ mod apu_tests {
 
     #[test]
     fn test_default_register_values() {
-        let apu = Apu::default();
+        let apu = AudioProccesingUnit::default();
 
         let expected = [
             0x80, 0x3F, 0x00, 0xFF, 0xBF, 0xFF, 0x3F, 0x00, 0xFF, 0xBF, 0x7F, 0xFF, 0x9F, 0xFF,
@@ -128,7 +128,7 @@ mod apu_tests {
 
     #[test]
     fn test_power_on() {
-        let mut apu = Apu::default();
+        let mut apu = AudioProccesingUnit::default();
 
         apu.frame_step = 7;
 
@@ -211,7 +211,7 @@ mod apu_tests {
 
     #[test]
     fn test_repeated_power_off_preserves_off_state_writes() {
-        let mut apu = Apu::default();
+        let mut apu = AudioProccesingUnit::default();
 
         apu.write_byte(0xFF11, 0x15);
         apu.write_byte(0xFF16, 0x25);
@@ -258,7 +258,7 @@ mod apu_tests {
 
     #[test]
     fn test_nr52_unused_bits() {
-        let mut apu = Apu::default();
+        let mut apu = AudioProccesingUnit::default();
 
         for byte in 0u8..=255 {
             apu.write_byte(0xFF26, byte);
@@ -273,7 +273,7 @@ mod apu_tests {
 
     #[test]
     fn test_powered_off_register_write_restrictions() {
-        let mut apu = Apu::default();
+        let mut apu = AudioProccesingUnit::default();
 
         for addr in 0xFF10..=0xFF25 {
             for byte in 0u8..=255 {
@@ -297,7 +297,7 @@ mod apu_tests {
 
     #[test]
     fn test_powered_off_length_writes_survive_power_on() {
-        let mut apu = Apu::default();
+        let mut apu = AudioProccesingUnit::default();
 
         apu.write_byte(0xFF11, 0xD5);
         apu.write_byte(0xFF16, 0xE5);
@@ -316,7 +316,7 @@ mod apu_tests {
 
     #[test]
     fn test_wave_ram_default() {
-        let apu = Apu::default();
+        let apu = AudioProccesingUnit::default();
 
         for addr in 0xFF30..=0xFF3F {
             assert_eq!(apu.read_byte(addr), Some(0x00));
@@ -325,7 +325,7 @@ mod apu_tests {
 
     #[test]
     fn test_wave_ram_read_write_powered_off() {
-        let mut apu = Apu::default();
+        let mut apu = AudioProccesingUnit::default();
 
         for addr in 0xFF30..=0xFF3F {
             for byte in 0u8..=255 {
@@ -424,26 +424,56 @@ mod apu_tests {
 }
 
 mod apu_audio_tests {
-    use crate::bus::apu::{Apu, BUFFER_LIMIT};
+    use crate::bus::apu::{AudioProccesingUnit, BUFFER_LIMIT};
 
     use super::*;
 
-    fn powered() -> Apu {
-        let mut apu = Apu::default();
+    fn powered() -> AudioProccesingUnit {
+        let mut apu = AudioProccesingUnit::default();
         apu.write_byte(0xFF26, 0x80);
         apu
+    }
+
+    #[test]
+    fn div_reset_clocks_only_on_falling_edge() {
+        let mut apu = powered();
+        apu.div_transition(0x0FFF, 0);
+        assert_eq!(apu.frame_step, 0);
+        apu.div_transition(0x1000, 0);
+        assert_eq!(apu.frame_step, 1);
+        apu.div_transition(0, 0);
+        assert_eq!(apu.frame_step, 1);
+    }
+
+    #[test]
+    fn div_edges_ignored_while_powered_off() {
+        let mut apu = powered();
+        apu.div_transition(0x1FFF, 0x2000);
+        apu.write_byte(0xFF26, 0);
+        apu.div_transition(0x1000, 0);
+        assert_eq!(apu.frame_step, 0);
+        apu.write_byte(0xFF26, 0x80);
+        apu.tick(16384);
+        assert_eq!(apu.frame_step, 0);
+        apu.div_transition(0x1FFF, 0x2000);
+        assert_eq!(apu.frame_step, 1);
     }
 
     #[test]
     fn frame_timing_and_wrap() {
         let mut apu = powered();
         apu.tick(8191);
+        apu.div_transition(0x0000, 0x1000);
+        apu.div_transition(0x1FFE, 0x1FFF);
         assert_eq!(apu.frame_step, 0);
         apu.tick(1);
+        apu.div_transition(0x1FFF, 0x2000);
         assert_eq!(apu.frame_step, 1);
-        apu.tick(8192 * 7);
+        for _ in 0..7 {
+            apu.tick(8192);
+            apu.div_transition(0x1FFF, 0x2000);
+        }
         assert_eq!(apu.frame_step, 0);
-        assert_eq!(apu.frame_cycles, 0);
     }
 
     #[test]
@@ -452,7 +482,6 @@ mod apu_audio_tests {
         apu.tick(8000);
         apu.write_byte(0xFF26, 0);
         apu.tick(9000);
-        assert_eq!(apu.frame_cycles, 0);
         apu.write_byte(0xFF26, 0x80);
         apu.tick(192);
         assert_eq!(apu.frame_step, 0);
@@ -491,7 +520,7 @@ mod apu_audio_tests {
             apu.write_byte(trigger, 0xC0);
         }
         assert_eq!(apu.read_byte(0xFF26), Some(0xFF));
-        apu.tick(8192);
+        apu.div_transition(0x1FFF, 0x2000);
         assert_eq!(apu.read_byte(0xFF26), Some(0xF0));
     }
 
@@ -501,7 +530,7 @@ mod apu_audio_tests {
         apu.write_byte(0xFF11, 60);
         apu.write_byte(0xFF12, 0xF0);
         apu.write_byte(0xFF14, 0xC0);
-        apu.tick(8192);
+        apu.div_transition(0x1FFF, 0x2000);
         apu.write_byte(0xFF26, 0);
         assert_eq!(apu.channels[0].length, 3);
         apu.write_byte(0xFF26, 0x80);
@@ -513,7 +542,7 @@ mod apu_audio_tests {
     #[test]
     fn length_extra_clock() {
         let mut apu = powered();
-        apu.tick(8192);
+        apu.div_transition(0x1FFF, 0x2000);
         apu.write_byte(0xFF11, 63);
         apu.write_byte(0xFF12, 0xF0);
         apu.write_byte(0xFF14, 0xC0);
@@ -591,16 +620,25 @@ mod apu_audio_tests {
     #[test]
     fn wave_nibbles_and_volume() {
         let mut apu = powered();
+
         apu.write_byte(0xFF30, 0xA6);
         apu.write_byte(0xFF1A, 0x80);
         apu.write_byte(0xFF1C, 0x20);
         apu.write_byte(0xFF1D, 0xFF);
         apu.write_byte(0xFF1E, 0x87);
+
         assert_eq!(apu.digital_sample(2), 10);
-        apu.tick(2);
+
+        // Initial trigger delay.
+        apu.tick(7);
+        assert_eq!(apu.digital_sample(2), 10);
+
+        apu.tick(1);
         assert_eq!(apu.digital_sample(2), 6);
+
         apu.write_byte(0xFF1C, 0x40);
         assert_eq!(apu.digital_sample(2), 3);
+
         apu.write_byte(0xFF1C, 0x60);
         assert_eq!(apu.digital_sample(2), 1);
     }
@@ -631,7 +669,7 @@ mod apu_audio_tests {
 
     #[test]
     fn sample_rate_and_buffer_drain() {
-        let mut apu = Apu::default();
+        let mut apu = AudioProccesingUnit::default();
         for _ in 0..64 {
             apu.tick(65535);
         }
@@ -672,5 +710,204 @@ mod apu_audio_tests {
         assert_eq!(a.take_samples(), b.take_samples());
         assert_eq!(a.frame_step, b.frame_step);
         assert_eq!(a.channels[1].position, b.channels[1].position);
+    }
+    #[test]
+    fn sweep_zero_shift_does_not_calculate_on_trigger() {
+        let mut apu = powered();
+
+        apu.write_byte(0xFF10, 0x10);
+        apu.write_byte(0xFF12, 0xF0);
+        apu.write_byte(0xFF13, 0xFF);
+        apu.write_byte(0xFF14, 0x87);
+
+        assert!(apu.channel_enable[0]);
+        assert!(apu.sweep_enabled);
+        assert_eq!(apu.sweep_shadow, 2047);
+    }
+
+    #[test]
+    fn sweep_zero_shift_checks_periodic_overflow() {
+        let mut apu = powered();
+
+        apu.write_byte(0xFF10, 0x10);
+        apu.write_byte(0xFF12, 0xF0);
+        apu.write_byte(0xFF13, 0xFF);
+        apu.write_byte(0xFF14, 0x87);
+
+        assert!(apu.channel_enable[0]);
+
+        apu.clock_sweep();
+
+        assert!(!apu.channel_enable[0]);
+        assert_eq!(apu.sweep_shadow, 2047);
+    }
+
+    #[test]
+    fn sweep_zero_shift_negate_clear_disables_channel() {
+        let mut apu = powered();
+
+        apu.write_byte(0xFF10, 0x18);
+        apu.write_byte(0xFF12, 0xF0);
+        apu.write_byte(0xFF13, 0x00);
+        apu.write_byte(0xFF14, 0x84);
+
+        assert!(apu.channel_enable[0]);
+        assert!(!apu.sweep_negated);
+
+        apu.clock_sweep();
+
+        assert!(apu.sweep_negated);
+        assert!(apu.channel_enable[0]);
+        assert_eq!(apu.sweep_shadow, 1024);
+        assert_eq!(apu.frequency(0), 1024);
+
+        apu.write_byte(0xFF10, 0x10);
+
+        assert!(!apu.channel_enable[0]);
+    }
+
+    #[test]
+    fn wave_ram_read_access_window() {
+        let mut apu = powered();
+
+        apu.write_byte(0xFF30, 0xA6);
+        apu.write_byte(0xFF31, 0xB7);
+
+        apu.write_byte(0xFF1A, 0x80);
+        apu.write_byte(0xFF1D, 0xFC);
+        apu.write_byte(0xFF1E, 0x87);
+
+        // Access blocked immediately after trigger.
+        assert_eq!(apu.read_byte(0xFF30), Some(0xFF));
+
+        apu.tick(13);
+        assert_eq!(apu.read_byte(0xFF30), Some(0xFF));
+
+        // First sample fetch: period 8 + trigger delay 6.
+        apu.tick(1);
+        assert_eq!(apu.wave_access_cycles, 2);
+
+        // Address is redirected to the current wave byte.
+        assert_eq!(apu.read_byte(0xFF3F), Some(0xA6));
+
+        apu.tick(1);
+        assert_eq!(apu.read_byte(0xFF31), Some(0xA6));
+
+        apu.tick(1);
+        assert_eq!(apu.read_byte(0xFF30), Some(0xFF));
+
+        // Disabling CH3 restores normal access.
+        apu.write_byte(0xFF1A, 0x00);
+
+        assert_eq!(apu.read_byte(0xFF30), Some(0xA6));
+        assert_eq!(apu.read_byte(0xFF31), Some(0xB7));
+    }
+
+    #[test]
+    fn wave_ram_write_access_window() {
+        let mut apu = powered();
+
+        apu.write_byte(0xFF30, 0xA6);
+        apu.write_byte(0xFF31, 0xB7);
+
+        apu.write_byte(0xFF1A, 0x80);
+        apu.write_byte(0xFF1D, 0xFC);
+        apu.write_byte(0xFF1E, 0x87);
+
+        // Blocked write.
+        apu.write_byte(0xFF30, 0xFF);
+        assert_eq!(apu.wave_ram[0], 0xA6);
+
+        apu.tick(14);
+
+        // Redirected write.
+        apu.write_byte(0xFF31, 0x42);
+        assert_eq!(apu.wave_ram[0], 0x42);
+        assert_eq!(apu.wave_ram[1], 0xB7);
+
+        apu.tick(2);
+
+        // Access window closed.
+        apu.write_byte(0xFF30, 0x99);
+        assert_eq!(apu.wave_ram[0], 0x42);
+
+        apu.write_byte(0xFF1A, 0x00);
+        apu.write_byte(0xFF31, 0x99);
+
+        assert_eq!(apu.wave_ram[1], 0x99);
+    }
+
+    #[test]
+    fn wave_retrigger_corrupts_single_byte() {
+        let mut apu = powered();
+
+        for i in 0..16 {
+            apu.write_byte(0xFF30 + i, (i * 17) as u8);
+        }
+
+        apu.write_byte(0xFF1A, 0x80);
+        apu.write_byte(0xFF1D, 0xFC);
+        apu.write_byte(0xFF1E, 0x87);
+
+        // Next sample belongs to wave byte 3.
+        apu.channels[2].position = 5;
+        apu.channels[2].timer = 2;
+
+        apu.write_byte(0xFF1E, 0x87);
+
+        assert_eq!(&apu.wave_ram[..4], &[0x33, 0x11, 0x22, 0x33]);
+
+        assert_eq!(apu.channels[2].position, 0);
+        assert_eq!(apu.channels[2].timer, 14);
+        assert_eq!(apu.wave_access_cycles, 0);
+    }
+
+    #[test]
+    fn wave_retrigger_corrupts_aligned_block() {
+        let mut apu = powered();
+
+        for i in 0..16 {
+            apu.write_byte(0xFF30 + i, (i * 17) as u8);
+        }
+
+        apu.write_byte(0xFF1A, 0x80);
+        apu.write_byte(0xFF1D, 0xFC);
+        apu.write_byte(0xFF1E, 0x87);
+
+        // Next sample belongs to wave byte 9.
+        apu.channels[2].position = 17;
+        apu.channels[2].timer = 2;
+
+        let original = apu.wave_ram;
+
+        apu.write_byte(0xFF1E, 0x87);
+
+        assert_eq!(&apu.wave_ram[..4], &[0x88, 0x99, 0xAA, 0xBB]);
+
+        assert_eq!(&apu.wave_ram[4..], &original[4..]);
+    }
+
+    #[test]
+    fn wave_retrigger_outside_corruption_window() {
+        for timer in [1, 3, 4, 8] {
+            let mut apu = powered();
+
+            for i in 0..16 {
+                apu.write_byte(0xFF30 + i, (i * 17) as u8);
+            }
+
+            apu.write_byte(0xFF1A, 0x80);
+            apu.write_byte(0xFF1D, 0xFC);
+            apu.write_byte(0xFF1E, 0x87);
+
+            apu.channels[2].position = 17;
+            apu.channels[2].timer = timer;
+
+            let original = apu.wave_ram;
+
+            apu.write_byte(0xFF1E, 0x87);
+
+            assert_eq!(apu.wave_ram, original);
+        }
     }
 }

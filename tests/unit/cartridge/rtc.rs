@@ -4,11 +4,10 @@ use tempfile::tempdir;
 
 // Helpers
 
-fn now() -> u64 {
+fn now() -> Duration {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs()
 }
 
 fn halted_rtc() -> RTCStr {
@@ -65,13 +64,16 @@ fn test_rtc_seconds_accumulation() {
     let mut rtc = RTCStr::default();
 
     rtc.current.seconds = 10;
-    rtc.last_update = now() - 5;
+    rtc.last_update = now() - Duration::from_secs(5);
 
     let previous = rtc.last_update;
 
     rtc.update();
 
-    assert_eq!(total_seconds(&rtc.current), 10 + rtc.last_update - previous);
+    assert_eq!(
+        total_seconds(&rtc.current),
+        10 + (rtc.last_update - previous).as_secs()
+    );
 }
 
 #[test]
@@ -79,13 +81,16 @@ fn test_rtc_seconds_to_minutes() {
     let mut rtc = RTCStr::default();
 
     rtc.current.seconds = 59;
-    rtc.last_update = now() - 1;
+    rtc.last_update = now() - Duration::from_secs(1);
 
     let previous = rtc.last_update;
 
     rtc.update();
 
-    assert_eq!(total_seconds(&rtc.current), 59 + rtc.last_update - previous);
+    assert_eq!(
+        total_seconds(&rtc.current),
+        59 + (rtc.last_update - previous).as_secs()
+    );
 
     assert!(rtc.current.seconds < 60);
 }
@@ -97,7 +102,7 @@ fn test_rtc_minutes_to_hours() {
     rtc.current.minutes = 59;
     rtc.current.seconds = 59;
 
-    rtc.last_update = now() - 1;
+    rtc.last_update = now() - Duration::from_secs(1);
 
     let previous = rtc.last_update;
 
@@ -105,7 +110,7 @@ fn test_rtc_minutes_to_hours() {
 
     assert_eq!(
         total_seconds(&rtc.current),
-        3599 + rtc.last_update - previous
+        3599 + (rtc.last_update - previous).as_secs()
     );
 
     assert!(rtc.current.minutes < 60);
@@ -119,7 +124,7 @@ fn test_rtc_hours_to_days() {
     rtc.current.minutes = 59;
     rtc.current.seconds = 59;
 
-    rtc.last_update = now() - 1;
+    rtc.last_update = now() - Duration::from_secs(1);
 
     let previous = rtc.last_update;
 
@@ -127,7 +132,7 @@ fn test_rtc_hours_to_days() {
 
     assert_eq!(
         total_seconds(&rtc.current),
-        86399 + rtc.last_update - previous
+        86399 + (rtc.last_update - previous).as_secs()
     );
 
     assert!(rtc.current.hours < 24);
@@ -142,13 +147,13 @@ fn test_rtc_day_counter_overflow() {
     rtc.current.minutes = 59;
     rtc.current.seconds = 59;
 
-    rtc.last_update = now() - 1;
+    rtc.last_update = now() - Duration::from_secs(1);
 
     let previous = rtc.last_update;
 
     rtc.update();
 
-    let expected = (44236799 + rtc.last_update - previous) % 44236800;
+    let expected = (44236799 + (rtc.last_update - previous).as_secs()) % 44236800;
 
     assert_eq!(total_seconds(&rtc.current), expected);
 
@@ -161,7 +166,7 @@ fn test_rtc_carry_is_sticky() {
     let mut rtc = RTCStr::default();
 
     rtc.current.carry = true;
-    rtc.last_update = now() - 10;
+    rtc.last_update = now() - Duration::from_secs(10);
 
     rtc.update();
 
@@ -178,13 +183,13 @@ fn test_rtc_multiple_day_counter_overflows() {
 
     rtc.current.days = 10;
 
-    rtc.last_update = now() - (1024 * 86400 + 3661);
+    rtc.last_update = now() - Duration::from_secs(1024 * 86400 + 3661);
 
     let previous = rtc.last_update;
 
     rtc.update();
 
-    let expected = (10 * 86400 + rtc.last_update - previous) % 44236800;
+    let expected = (10 * 86400 + (rtc.last_update - previous).as_secs()) % 44236800;
 
     assert_eq!(total_seconds(&rtc.current), expected);
 
@@ -197,7 +202,7 @@ fn test_rtc_halt_and_resume() {
     let mut rtc = halted_rtc();
 
     rtc.current.seconds = 20;
-    rtc.last_update = now() - 86400;
+    rtc.last_update = now() - Duration::from_secs(86400);
 
     rtc.update();
 
@@ -210,13 +215,17 @@ fn test_rtc_halt_and_resume() {
     assert_eq!(total_seconds(&rtc.current), 20);
 
     // Simulate five seconds while running.
-    rtc.last_update = now() - 5;
+    rtc.subseconds = Duration::ZERO;
+    rtc.last_update = now() - Duration::from_secs(5);
 
     let previous = rtc.last_update;
 
     rtc.update();
 
-    assert_eq!(total_seconds(&rtc.current), 20 + rtc.last_update - previous);
+    assert_eq!(
+        total_seconds(&rtc.current),
+        20 + (rtc.last_update - previous).as_secs()
+    );
 }
 
 // RTC registers
@@ -406,13 +415,18 @@ fn test_rtc_save_binary_format() {
 
     let data = std::fs::read(&path).unwrap();
 
-    assert_eq!(data.len(), 13);
+    assert_eq!(data.len(), 21);
 
     assert_eq!(&data[..5], &[42, 35, 21, 0xAB, 0xC1]);
 
-    let timestamp = u64::from_le_bytes(data[5..13].try_into().unwrap());
+    let timestamp = Duration::new(
+        u64::from_le_bytes(data[5..13].try_into().unwrap()),
+        u32::from_le_bytes(data[13..17].try_into().unwrap()),
+    );
+    let subseconds = u32::from_le_bytes(data[17..21].try_into().unwrap());
 
     assert_eq!(timestamp, rtc.last_update);
+    assert_eq!(subseconds, rtc.subseconds.subsec_nanos());
 }
 
 #[test]
@@ -446,12 +460,13 @@ fn test_rtc_load_accumulates_elapsed_time() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("game.rtc");
 
-    let timestamp = now() - 3661;
+    let timestamp = now() - Duration::from_secs(3661);
 
-    let mut data = [0u8; 13];
+    let mut data = [0u8; 21];
 
     data[0] = 10;
-    data[5..13].copy_from_slice(&timestamp.to_le_bytes());
+    data[5..13].copy_from_slice(&timestamp.as_secs().to_le_bytes());
+    data[13..17].copy_from_slice(&timestamp.subsec_nanos().to_le_bytes());
 
     std::fs::write(&path, data).unwrap();
 
@@ -459,7 +474,7 @@ fn test_rtc_load_accumulates_elapsed_time() {
 
     rtc.load(path.to_str().unwrap()).unwrap();
 
-    let expected = 10 + rtc.last_update - timestamp;
+    let expected = 10 + (rtc.last_update - timestamp).as_secs();
 
     assert_eq!(total_seconds(&rtc.current), expected);
 
@@ -471,7 +486,7 @@ fn test_rtc_load_halted_clock() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("game.rtc");
 
-    let mut data = [0u8; 13];
+    let mut data = [0u8; 21];
 
     data[0] = 42;
     data[1] = 35;
@@ -479,7 +494,9 @@ fn test_rtc_load_halted_clock() {
     data[3] = 0xAB;
     data[4] = 0xC1;
 
-    data[5..13].copy_from_slice(&(now() - 86400).to_le_bytes());
+    let timestamp = now() - Duration::from_secs(86400);
+    data[5..13].copy_from_slice(&timestamp.as_secs().to_le_bytes());
+    data[13..17].copy_from_slice(&timestamp.subsec_nanos().to_le_bytes());
 
     std::fs::write(&path, data).unwrap();
 
@@ -512,7 +529,7 @@ fn test_rtc_reject_invalid_file_size() {
     let original_timestamp = rtc.last_update;
     let original_latch = rtc.latch_val;
 
-    for size in [0, 5, 12, 14, 32, 512] {
+    for size in [0, 5, 12, 13, 14, 20, 22, 32, 512] {
         std::fs::write(&path, vec![0; size]).unwrap();
 
         assert_eq!(
@@ -552,7 +569,7 @@ fn test_rtc_reject_invalid_register_values() {
         (4, 0x20),
         (4, 0xFF),
     ] {
-        let mut data = [0u8; 13];
+        let mut data = [0u8; 21];
 
         data[offset] = value;
 

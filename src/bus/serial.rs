@@ -1,3 +1,5 @@
+use crate::bus::PostBootDmg;
+
 #[derive(Debug, Default)]
 pub struct Serial {
     sb: u8,
@@ -6,6 +8,12 @@ pub struct Serial {
     bits: u8,
     outgoing: u8,
     output: Vec<u8>,
+}
+
+impl PostBootDmg for Serial {
+    fn post() -> Self {
+        Serial::default()
+    }
 }
 
 impl Serial {

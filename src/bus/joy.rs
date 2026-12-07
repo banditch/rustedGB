@@ -1,5 +1,7 @@
 use ux::u4;
 
+use crate::bus::PostBootDmg;
+
 #[derive(Debug)]
 pub struct Joypad {
     select: u8,
@@ -13,6 +15,16 @@ impl Default for Joypad {
             select: 0x30,
             directions: u4::new(0xF),
             buttons: u4::new(0xF),
+        }
+    }
+}
+
+impl PostBootDmg for Joypad {
+    fn post() -> Self {
+        Joypad {
+            select: 0b00000000,
+            directions: u4::new(0b1111),
+            buttons: u4::new(0b1111),
         }
     }
 }

@@ -1,5 +1,3 @@
-use std::io::Error;
-
 use crate::cpu::Cpu;
 
 pub(super) trait Timer {
@@ -22,7 +20,10 @@ impl Timer for Cpu {
                 }
             }
             let sig = self.bus.timer.signal();
-            self.bus.timer.div = self.bus.timer.div.wrapping_add(1);
+            let old_div = self.bus.timer.div;
+            self.bus.timer.div = old_div.wrapping_add(1);
+            self.bus.apu.tick(1);
+            self.bus.apu.div_transition(old_div, self.bus.timer.div);
             if (sig, self.bus.timer.signal()) == (true, false) {
                 self.bus.timer.inc_tima();
             }
@@ -30,7 +31,7 @@ impl Timer for Cpu {
     }
 
     fn reset(&mut self) {
-        self.bus.timer.div = 0x0;
+        self.bus.write_byte(0xFF04, 0x00);
     }
 }
 

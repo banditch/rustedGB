@@ -1,3 +1,5 @@
+use crate::bus::PostBootDmg;
+
 const READ_MASKS: [u8; 0x16] = [
     // Channel 1
     0x80, // FF10 - NR10
@@ -82,13 +84,12 @@ struct Channel {
 }
 
 #[derive(Debug, Default)]
-pub struct Apu {
+pub struct AudioProccesingUnit {
     registers: [u8; 0x16],
     wave_ram: [u8; 0x10],
     enabled: bool,
     channel_enable: [bool; 4],
     frame_step: u8,
-    frame_cycles: u16,
     channels: [Channel; 4],
     sweep_shadow: u16,
     sweep_timer: u8,
@@ -98,9 +99,39 @@ pub struct Apu {
     sample_phase: u32,
     samples: Vec<f32>,
     capacitor: [f32; 2],
+    wave_access_cycles: u8,
 }
 
-impl Apu {
+impl PostBootDmg for AudioProccesingUnit {
+    fn post() -> Self {
+        let mut apu = Self::default();
+
+        apu.power_on();
+
+        apu.registers[0] = 0x00;
+        apu.registers[1] = 0x80;
+        apu.registers[2] = 0xF3;
+        apu.registers[3] = 0xC1;
+        apu.registers[4] = 0x07;
+
+        apu.registers[20] = 0x77;
+        apu.registers[21] = 0xF3;
+
+        apu.trigger(0);
+        apu.channels[0].volume = 0;
+        apu.channels[0].envelope_running = false;
+
+        apu
+    }
+}
+
+impl AudioProccesingUnit {
+    pub(crate) fn div_transition(&mut self, old: u16, new: u16) {
+        if old & 0x1000 != 0 && new & 0x1000 == 0 {
+            self.clock_frame_sequencer();
+        }
+    }
+
     pub fn read_byte(&self, addr: u16) -> Option<u8> {
         match addr {
             0xFF10..=0xFF25 => {
@@ -116,7 +147,10 @@ impl Apu {
                     | (self.channel_enable[0] as u8),
             ),
             0xFF27..=0xFF2F => Some(0xFF),
-            0xFF30..=0xFF3F => Some(self.wave_ram[(addr - 0xFF30) as usize]),
+            0xFF30..=0xFF3F => Some(
+                self.wave_ram_index(addr)
+                    .map_or(0xFF, |index| self.wave_ram[index]),
+            ),
             _ => None,
         }
     }
@@ -159,7 +193,9 @@ impl Apu {
             }
             0xFF27..=0xFF2F => Some(()),
             0xFF30..=0xFF3F => {
-                self.wave_ram[(addr - 0xFF30) as usize] = byte;
+                if let Some(index) = self.wave_ram_index(addr) {
+                    self.wave_ram[index] = byte;
+                }
                 Some(())
             }
             _ => None,
@@ -169,15 +205,15 @@ impl Apu {
     fn power_on(&mut self) {
         self.enabled = true;
         self.frame_step = 0;
-        self.frame_cycles = 0;
     }
 
     fn power_off(&mut self) {
+        self.wave_access_cycles = 0;
         self.enabled = false;
         self.registers.fill(0);
         self.channel_enable.fill(false);
         self.frame_step = 0;
-        self.frame_cycles = 0;
+
         // DMG retains the internal length counters, not the register contents.
         for channel in &mut self.channels {
             let length = channel.length;
@@ -244,6 +280,9 @@ impl Apu {
     }
 
     fn trigger(&mut self, ch: usize) {
+        if ch == 2 {
+            self.corrupt_wave_ram();
+        }
         self.channel_enable[ch] = self.dac_enabled(ch);
         let period = self.period(ch);
         let envelope = self.registers[ENVELOPE_REG[ch]];
@@ -254,6 +293,8 @@ impl Apu {
         channel.timer = period;
         if ch == 2 {
             channel.position = 0;
+            channel.timer += 6;
+            self.wave_access_cycles = 0;
         }
         if ch != 2 {
             channel.volume = envelope >> 4;
@@ -317,20 +358,29 @@ impl Apu {
         if self.sweep_timer > 0 {
             self.sweep_timer -= 1;
         }
+
         if self.sweep_timer != 0 {
             return;
         }
+
         let nr10 = self.registers[0];
         let pace = (nr10 >> 4) & 7;
+        let shift = nr10 & 7;
+
         self.sweep_timer = Self::pace(pace);
-        if !self.sweep_enabled || pace == 0 || nr10 & 7 == 0 {
+
+        if !self.sweep_enabled || pace == 0 {
             return;
         }
+
         if let Some(next) = self.sweep_calculate() {
-            self.sweep_shadow = next;
-            self.registers[3] = next as u8;
-            self.registers[4] = (self.registers[4] & !7) | (next >> 8) as u8;
-            self.sweep_calculate();
+            if shift != 0 {
+                self.sweep_shadow = next;
+                self.registers[3] = next as u8;
+                self.registers[4] = (self.registers[4] & !7) | (next >> 8) as u8;
+
+                self.sweep_calculate();
+            }
         }
     }
 
@@ -378,34 +428,54 @@ impl Apu {
     }
 
     fn advance_channels(&mut self, cycles: u32) {
+        self.wave_access_cycles = self
+            .wave_access_cycles
+            .saturating_sub(cycles.min(255) as u8);
+
         for ch in 0..4 {
             if !self.channel_enable[ch] {
                 continue;
             }
+
             if ch == 3 && self.registers[18] >> 4 >= 14 {
                 continue;
             }
+
             let period = self.period(ch);
             let channel = &mut self.channels[ch];
             let mut remaining = cycles;
+
             if channel.timer == 0 {
                 channel.timer = period;
             }
+
             while remaining >= channel.timer {
                 remaining -= channel.timer;
                 channel.timer = period;
+
                 match ch {
-                    0 | 1 => channel.position = (channel.position + 1) & 7,
-                    2 => channel.position = (channel.position + 1) & 31,
+                    0 | 1 => {
+                        channel.position = (channel.position + 1) & 7;
+                    }
+
+                    2 => {
+                        channel.position = (channel.position + 1) & 31;
+
+                        self.wave_access_cycles = 2u8.saturating_sub(remaining.min(255) as u8);
+                    }
+
                     _ => {
                         let feedback = (self.lfsr ^ (self.lfsr >> 1)) & 1;
+
                         self.lfsr = (self.lfsr >> 1) | (feedback << 14);
+
                         if self.registers[18] & 8 != 0 {
                             self.lfsr = (self.lfsr & !(1 << 6)) | (feedback << 6);
                         }
                     }
                 }
             }
+
             channel.timer -= remaining;
         }
     }
@@ -475,38 +545,65 @@ impl Apu {
     }
 
     pub fn tick(&mut self, cycles: u16) {
-        // Advance in chunks ending at the next sample or sequencer event.
         let mut remaining = cycles as u32;
+
         while remaining != 0 {
             let sample_in = (CLOCK - self.sample_phase).div_ceil(SAMPLE_RATE);
-            let frame_in = if self.enabled {
-                8192 - self.frame_cycles as u32
-            } else {
-                u32::MAX
-            };
-            let step = remaining.min(sample_in).min(frame_in);
+
+            let step = remaining.min(sample_in);
+
             if self.enabled {
                 self.advance_channels(step);
-                self.frame_cycles += step as u16;
-                if self.frame_cycles == 8192 {
-                    self.frame_cycles = 0;
-                    self.clock_frame_sequencer();
-                }
             }
+
             self.sample_phase += step * SAMPLE_RATE;
+
             if self.sample_phase >= CLOCK {
                 self.sample_phase -= CLOCK;
+
                 let sample = self.mix();
+
                 if self.samples.len() < BUFFER_LIMIT {
                     self.samples.extend_from_slice(&sample);
                 }
             }
+
             remaining -= step;
         }
     }
 
     pub fn take_samples(&mut self) -> Vec<f32> {
         std::mem::take(&mut self.samples)
+    }
+
+    fn wave_ram_index(&self, addr: u16) -> Option<usize> {
+        if !self.channel_enable[2] {
+            Some((addr - 0xFF30) as usize)
+        } else if self.wave_access_cycles != 0 {
+            Some((self.channels[2].position / 2) as usize)
+        } else {
+            None
+        }
+    }
+
+    fn corrupt_wave_ram(&mut self) {
+        if !self.channel_enable[2] {
+            return;
+        }
+
+        if self.channels[2].timer != 2 {
+            return;
+        }
+
+        let position = (self.channels[2].position + 1) & 31;
+        let index = (position / 2) as usize;
+
+        if index < 4 {
+            self.wave_ram[0] = self.wave_ram[index];
+        } else {
+            let start = index & !3;
+            self.wave_ram.copy_within(start..start + 4, 0);
+        }
     }
 }
 
