@@ -504,6 +504,24 @@ impl Cartridge {
 
         Ok(())
     }
+
+    pub(crate) fn use_rtc_cycle_clock(&mut self) {
+        if let Mbc::Mbc3 {
+            rtc: Some(clock), ..
+        } = &mut self.mbc
+        {
+            clock.use_cycle_clock();
+        }
+    }
+
+    pub(crate) fn tick_rtc(&mut self, cycles: u32) {
+        if let Mbc::Mbc3 {
+            rtc: Some(clock), ..
+        } = &mut self.mbc
+        {
+            clock.tick_cycles(u64::from(cycles));
+        }
+    }
 }
 
 #[cfg(test)]
