@@ -7,6 +7,7 @@ use std::{
 };
 
 const SAMPLE_RATE: u32 = 48_000;
+#[cfg(test)]
 const CLOCK_HZ: u64 = 4_194_304;
 const MAX_FRAMES: usize = 5_760; // 120 ms of software buffering.
 const START_FRAMES: usize = 1_920; // 40 ms of pre-roll.
@@ -18,6 +19,7 @@ struct PlaybackQueue {
 }
 
 impl PlaybackQueue {
+    #[cfg(test)]
     fn cycle_budget(&self) -> u64 {
         // Leave room for sample phase rounding and the last CPU instruction.
         let free = MAX_FRAMES
@@ -104,18 +106,15 @@ impl AudioOutput {
         })
     }
 
-    pub(super) fn cycle_budget(&self) -> u64 {
-        self.queue.lock().unwrap().cycle_budget()
-    }
-
     pub(super) fn submit(&mut self, samples: Vec<f32>) {
-        // The producer is throttled before emulation, not after producing samples.
-        // Never discard a batch merely because the playback queue is busy.
+        // Bound playback latency without letting the audio device slow the CPU.
         debug_assert_eq!(samples.len() % 2, 0);
         let mut queue = self.queue.lock().unwrap();
         queue
             .frames
             .extend(samples.chunks_exact(2).map(|s| [s[0], s[1]]));
+        let overflow = queue.frames.len().saturating_sub(MAX_FRAMES);
+        queue.frames.drain(..overflow);
     }
 
     pub(super) fn clear(&mut self) {

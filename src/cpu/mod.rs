@@ -1,5 +1,3 @@
-use eframe::egui::Key::R;
-
 use crate::{
     bus::{Bus, PostBootDmgBus, dma::DMA},
     cartridge::Cartridge,
