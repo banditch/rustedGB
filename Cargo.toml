@@ -1,6 +1,8 @@
 [package]
 name = "rustedGB"
-version = "0.1.0"
+version = "1.0.0"
+license = "MIT"
+description = "A Game Boy emulator and debugger written in Rust"
 edition = "2024"
 
 [dependencies]
