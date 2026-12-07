@@ -46,22 +46,22 @@ Open a compatible Game Boy ROM from the File menu or with `Cmd+O`. ROMs are supp
 ### Controls
 
 | Game Boy | Default key |
-| --- | --- |
-| D-pad | Arrow keys |
-| A / B | Z / X |
-| Select | Backspace |
-| Start | Enter |
+| -------- | ----------- |
+| D-pad    | Arrow keys  |
+| A / B    | Z / X       |
+| Select   | Backspace   |
+| Start    | Enter       |
 
-| Application action | macOS shortcut |
-| --- | --- |
-| Open ROM | Cmd+O |
-| Run / Pause | Cmd+5 / Cmd+6 |
-| Step instruction / frame | Cmd+7 / Cmd+8 |
-| Reset | Cmd+9 |
-| Debugger | Cmd+D |
-| Joypad settings | Cmd+J |
-| Serial console | Cmd+L |
-| Quit | Cmd+Q |
+| Application action       | macOS shortcut |
+| ------------------------ | -------------- |
+| Open ROM                 | Cmd+O          |
+| Run / Pause              | Cmd+5 / Cmd+6  |
+| Step instruction / frame | Cmd+7 / Cmd+8  |
+| Reset                    | Cmd+9          |
+| Debugger                 | Cmd+D          |
+| Joypad settings          | Cmd+J          |
+| Serial console           | Cmd+L          |
+| Quit                     | Cmd+Q          |
 
 ## Testing and accuracy
 
@@ -71,13 +71,13 @@ cargo test
 
 At the final development milestone, **744 of 744 unit tests passed**. The following diagnostic suites were also exercised successfully on the supported DMG configuration during development:
 
-| Diagnostic suite | Reported result |
-| --- | --- |
-| [Blargg's Game Boy tests](https://github.com/retrio/gb-test-roms) | Pass |
-| [Mooneye Test Suite](https://github.com/Gekkio/mooneye-test-suite) | Pass |
-| [dmg-acid2](https://github.com/mattcurrie/dmg-acid2) | Pass |
-| [Mealybug Tearoom](https://github.com/mattcurrie/mealybug-tearoom-tests) | Pass |
-| [rtc3test](https://github.com/aaaaaa123456789/rtc3test) | Basic, range and sub-second tests pass (23/23) |
+| Diagnostic suite                                                         | Reported result                                |
+| ------------------------------------------------------------------------ | ---------------------------------------------- |
+| [Blargg's Game Boy tests](https://github.com/retrio/gb-test-roms)        | Pass                                           |
+| [Mooneye Test Suite](https://github.com/Gekkio/mooneye-test-suite)       | Pass                                           |
+| [dmg-acid2](https://github.com/mattcurrie/dmg-acid2)                     | Pass                                           |
+| [Mealybug Tearoom](https://github.com/mattcurrie/mealybug-tearoom-tests) | Pass                                           |
+| [rtc3test](https://github.com/aaaaaa123456789/rtc3test)                  | Basic, range and sub-second tests pass (23/23) |
 
 The ROM checks were performed manually. These results describe the tested cases, not exhaustive hardware compatibility, automated CI coverage or support for every hardware revision.
 
@@ -125,3 +125,11 @@ The project is licensed under the [MIT License](LICENSE). Third-party dependenci
 Thanks to the Game Boy emulation community, the authors of [Pan Docs](https://gbdev.io/pandocs/), the diagnostic suites above, and the [GPUI](https://github.com/zed-industries/zed) and Rust communities.
 
 Game Boy is a trademark of Nintendo. rustedGB is an independent project and is not affiliated with Nintendo.
+
+## Project Status
+
+rustedGB is considered complete as a personal learning project. Its primary goal was to explore Rust, systems programming, computer architecture, and hardware emulation.
+
+Active development is currently on hold, but the repository remains open to community contributions.
+
+Bug reports, improvements, and pull requests are welcome.
