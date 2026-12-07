@@ -1,5 +1,5 @@
 use std::io::{Error, ErrorKind};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Default, Clone, Copy)]
 struct RTCReg {
@@ -16,7 +16,8 @@ pub(super) struct RTCStr {
     current: RTCReg,
     latched: RTCReg,
     latch_val: u8,
-    last_update: u64,
+    last_update: Duration,
+    subseconds: Duration,
 }
 
 impl Default for RTCStr {
@@ -27,43 +28,68 @@ impl Default for RTCStr {
             latch_val: 0xFF,
             last_update: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
+                .unwrap_or_default(),
+            subseconds: Duration::ZERO,
         }
     }
 }
 
 impl RTCStr {
-    fn update(&mut self) {
-        let now: u64 = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+    fn tick(&mut self) {
+        if self.current.seconds == 59 {
+            self.current.seconds = 0;
+            if self.current.minutes == 59 {
+                self.current.minutes = 0;
+                if self.current.hours == 23 {
+                    self.current.hours = 0;
+                    if self.current.days == 511 {
+                        self.current.days = 0;
+                        self.current.carry = true;
+                    } else {
+                        self.current.days += 1
+                    }
+                } else if self.current.hours == 31 {
+                    self.current.hours = 0;
+                } else {
+                    self.current.hours += 1
+                }
+            } else if self.current.minutes == 63 {
+                self.current.minutes = 0;
+            } else {
+                self.current.minutes += 1
+            }
+        } else if self.current.seconds == 63 {
+            self.current.seconds = 0;
+        } else {
+            self.current.seconds += 1;
+        }
+    }
 
-        if self.current.halt || now.saturating_sub(self.last_update) == 0 {
+    fn update(&mut self) {
+        let now: Duration = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+
+        if self.current.halt {
+            self.last_update = now;
             return;
         }
 
-        let mut total = self.current.days as u64 * 86400
-            + self.current.hours as u64 * 3600
-            + self.current.minutes as u64 * 60
-            + self.current.seconds as u64
-            + now.saturating_sub(self.last_update);
-
-        let days = total / 86400;
-
-        if days >= 512 {
-            self.current.carry = true;
+        if now.saturating_sub(self.last_update) == Duration::new(0, 0) {
+            return;
         }
 
-        self.current.days = (days % 512) as u16;
-        total %= 86400;
+        let elapsed = now.saturating_sub(self.last_update);
 
-        self.current.hours = (total / 3600) as u8;
-        total %= 3600;
+        self.subseconds += elapsed;
 
-        self.current.minutes = (total / 60) as u8;
-        self.current.seconds = (total % 60) as u8;
+        let seconds = self.subseconds.as_secs();
+
+        self.subseconds -= Duration::from_secs(seconds);
+
+        for _ in 0..seconds {
+            self.tick();
+        }
 
         self.last_update = now;
     }
@@ -88,7 +114,10 @@ impl RTCStr {
     pub(super) fn write(&mut self, reg: u8, byte: u8) {
         self.update();
         match reg {
-            0x08 => self.current.seconds = byte & 0x3F,
+            0x08 => {
+                self.current.seconds = byte & 0x3F;
+                self.subseconds = Duration::ZERO;
+            }
             0x09 => self.current.minutes = byte & 0x3F,
             0x0A => self.current.hours = byte & 0x1F,
             0x0B => self.current.days = self.current.days & 0x0100 | byte as u16,
@@ -113,7 +142,7 @@ impl RTCStr {
     pub(super) fn save(&mut self, path: &str) -> Result<(), Error> {
         self.update();
 
-        let mut data = [0u8; 13];
+        let mut data = [0u8; 21];
 
         data[0] = self.current.seconds;
         data[1] = self.current.minutes;
@@ -124,7 +153,11 @@ impl RTCStr {
             | ((self.current.halt as u8) << 6)
             | ((self.current.carry as u8) << 7);
 
-        data[5..13].copy_from_slice(&self.last_update.to_le_bytes());
+        data[5..13].copy_from_slice(&self.last_update.as_secs().to_le_bytes());
+
+        data[13..17].copy_from_slice(&self.last_update.subsec_nanos().to_le_bytes());
+
+        data[17..21].copy_from_slice(&self.subseconds.subsec_nanos().to_le_bytes());
 
         std::fs::write(path, data)
     }
@@ -132,7 +165,7 @@ impl RTCStr {
     pub(super) fn load(&mut self, path: &str) -> Result<(), Error> {
         let data = std::fs::read(path)?;
 
-        if data.len() != 13 {
+        if data.len() != 21 {
             return Err(Error::new(ErrorKind::InvalidData, "invalid RTC file size"));
         }
 
@@ -149,10 +182,20 @@ impl RTCStr {
             carry: data[4] & 0x80 != 0,
         };
 
-        let last_update = u64::from_le_bytes(data[5..13].try_into().unwrap());
+        let secs = u64::from_le_bytes(data[5..13].try_into().unwrap());
+        let nanos = u32::from_le_bytes(data[13..17].try_into().unwrap());
+        let subseconds = u32::from_le_bytes(data[17..21].try_into().unwrap());
+
+        if nanos >= 1_000_000_000 || subseconds >= 1_000_000_000 {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "invalid RTC nanoseconds",
+            ));
+        }
 
         self.current = current;
-        self.last_update = last_update;
+        self.last_update = Duration::new(secs, nanos);
+        self.subseconds = Duration::new(0, subseconds);
 
         self.update();
 
