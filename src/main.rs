@@ -4,6 +4,6 @@ mod cpu;
 mod frontend;
 mod reg;
 
-fn main() -> eframe::Result<()> {
-    frontend::run()
+fn main() {
+    frontend::run();
 }

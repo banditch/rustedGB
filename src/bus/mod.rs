@@ -72,7 +72,9 @@ pub(super) trait PostBootDmg {
 }
 
 impl PostBootDmgBus for Bus {
-    fn post(car: Cartridge) -> Bus {
+    fn post(mut car: Cartridge) -> Bus {
+        car.use_rtc_cycle_clock();
+
         Bus {
             car,
             wram: [0x0; 8192],
@@ -180,6 +182,10 @@ impl Bus {
             (0xFFFF, 0xFFFF) => Some(self.iereg = byte),         // INTERRUPT ENABLE,
             _ => None,
         }
+    }
+
+    pub(crate) fn tick_rtc(&mut self, cycles: u32) {
+        self.car.tick_rtc(cycles);
     }
 
     pub fn press_button(&mut self, button: Button) {

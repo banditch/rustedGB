@@ -1,5 +1,3 @@
-use eframe::egui::Key::R;
-
 use crate::{
     bus::{Bus, PostBootDmgBus, dma::DMA},
     cartridge::Cartridge,
@@ -44,6 +42,7 @@ impl Cpu {
         self.bus.ifreg |= self.bus.ppu.tick(cycles as u16);
         self.bus.ifreg |= self.bus.serial.tick(cycles as u16);
         self.bus.tick_dma(cycles as u16);
+        self.bus.tick_rtc(u32::from(cycles));
     }
 
     fn fetch(&mut self) -> Result<u8, Error> {

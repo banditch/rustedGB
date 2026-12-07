@@ -1,6 +1,8 @@
 use std::io::{Error, ErrorKind};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+const RTC_CYCLES_PER_SECOND: u64 = 4_194_304;
+
 #[derive(Debug, Default, Clone, Copy)]
 struct RTCReg {
     seconds: u8,
@@ -18,6 +20,8 @@ pub(super) struct RTCStr {
     latch_val: u8,
     last_update: Duration,
     subseconds: Duration,
+    cycle_counter: u64,
+    cycle_clock: bool,
 }
 
 impl Default for RTCStr {
@@ -30,11 +34,26 @@ impl Default for RTCStr {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default(),
             subseconds: Duration::ZERO,
+            cycle_counter: 0x0,
+            cycle_clock: false,
         }
     }
 }
 
 impl RTCStr {
+    pub(super) fn tick_cycles(&mut self, cycles: u64) {
+        if !self.cycle_clock || self.current.halt {
+            return;
+        }
+
+        self.cycle_counter += cycles;
+
+        while self.cycle_counter >= RTC_CYCLES_PER_SECOND {
+            self.cycle_counter -= RTC_CYCLES_PER_SECOND;
+            self.tick();
+        }
+    }
+
     fn tick(&mut self) {
         if self.current.seconds == 59 {
             self.current.seconds = 0;
@@ -66,6 +85,10 @@ impl RTCStr {
     }
 
     fn update(&mut self) {
+        if self.cycle_clock {
+            return;
+        }
+
         let now: Duration = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
@@ -117,6 +140,7 @@ impl RTCStr {
             0x08 => {
                 self.current.seconds = byte & 0x3F;
                 self.subseconds = Duration::ZERO;
+                self.cycle_counter = 0;
             }
             0x09 => self.current.minutes = byte & 0x3F,
             0x0A => self.current.hours = byte & 0x1F,
@@ -141,6 +165,15 @@ impl RTCStr {
 
     pub(super) fn save(&mut self, path: &str) -> Result<(), Error> {
         self.update();
+
+        if self.cycle_clock {
+            self.subseconds =
+                Duration::from_nanos(self.cycle_counter * 1_000_000_000 / RTC_CYCLES_PER_SECOND);
+
+            self.last_update = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default();
+        }
 
         let mut data = [0u8; 21];
 
@@ -193,16 +226,35 @@ impl RTCStr {
             ));
         }
 
+        let was_cycle_clock = self.cycle_clock;
+        self.cycle_clock = false;
+        self.cycle_counter = 0;
+
         self.current = current;
         self.last_update = Duration::new(secs, nanos);
         self.subseconds = Duration::new(0, subseconds);
 
         self.update();
 
+        if was_cycle_clock {
+            self.use_cycle_clock();
+        }
+
         self.latched = self.current;
         self.latch_val = 0xFF;
 
         Ok(())
+    }
+
+    pub(super) fn use_cycle_clock(&mut self) {
+        if !self.cycle_clock {
+            self.update();
+
+            self.cycle_counter =
+                u64::from(self.subseconds.subsec_nanos()) * RTC_CYCLES_PER_SECOND / 1_000_000_000;
+
+            self.cycle_clock = true;
+        }
     }
 }
 

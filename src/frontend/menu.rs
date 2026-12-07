@@ -1,129 +1,102 @@
-#[derive(Clone, Copy)]
-pub enum Action {
-    Open,
-    Close,
-    Run,
-    Pause,
-    Step,
-    StepFrame,
-    Reset,
-    Speed(f64),
-    Debug,
-    Input,
-    Serial,
-    Quit,
-}
-
-#[cfg(target_os = "macos")]
-mod native {
-    use super::Action;
-    use muda::{
-        Menu, MenuEvent, MenuId, MenuItem, Submenu,
-        accelerator::{Accelerator, Code, Modifiers},
+use gpui::*;
+actions!(
+    frontend,
+    [
+        OpenRom,
+        CloseRom,
+        RunEmulation,
+        PauseEmulation,
+        StepInstruction,
+        StepFrame,
+        ResetEmulation,
+        ToggleDebugger,
+        ToggleDisplay,
+        ToggleSerial,
+        ToggleJoypad,
+        ToggleTheme,
+        QuitApp
+    ]
+);
+actions!(
+    frontend_speed,
+    [
+        Speed001, Speed025, Speed050, Speed075, Speed100, Speed125, Speed150, Speed175, Speed200,
+        Speed225, Speed250, Speed275, Speed300, Speed325, Speed350, Speed375, Speed400
+    ]
+);
+// Keep the original key assignments, including Cmd-5 Run and Cmd-6 Pause.
+pub(super) fn install(cx: &mut App) {
+    let m = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
     };
-    pub struct NativeMenu {
-        _menu: Menu,
-        actions: Vec<(MenuId, Action)>,
-    }
-    impl NativeMenu {
-        pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
-            let menu = Menu::new();
-            let mut actions = Vec::new();
-            for (name, entries) in [
-                (
-                    "rustedGB",
-                    vec![("Quit rustedGB", Action::Quit, Some(Code::KeyQ))],
-                ),
-                (
-                    "File",
-                    vec![
-                        ("Open ROM…", Action::Open, Some(Code::KeyO)),
-                        ("Close ROM", Action::Close, None),
+    cx.bind_keys([
+        KeyBinding::new(&format!("{m}-o"), OpenRom, None),
+        KeyBinding::new(&format!("{m}-5"), RunEmulation, None),
+        KeyBinding::new(&format!("{m}-6"), PauseEmulation, None),
+        KeyBinding::new(&format!("{m}-7"), StepInstruction, None),
+        KeyBinding::new(&format!("{m}-8"), StepFrame, None),
+        KeyBinding::new(&format!("{m}-9"), ResetEmulation, None),
+        KeyBinding::new(&format!("{m}-d"), ToggleDebugger, None),
+        KeyBinding::new(&format!("{m}-j"), ToggleJoypad, None),
+        KeyBinding::new(&format!("{m}-l"), ToggleSerial, None),
+        KeyBinding::new(&format!("{m}-q"), QuitApp, None),
+    ]);
+    cx.set_menus(vec![
+        Menu {
+            name: "rustedGB".into(),
+            items: vec![MenuItem::action("Quit rustedGB", QuitApp)],
+        },
+        Menu {
+            name: "File".into(),
+            items: vec![
+                MenuItem::action("Open ROM…", OpenRom),
+                MenuItem::action("Close ROM", CloseRom),
+            ],
+        },
+        Menu {
+            name: "Emulation".into(),
+            items: vec![
+                MenuItem::action("Run", RunEmulation),
+                MenuItem::action("Pause", PauseEmulation),
+                MenuItem::action("Step Instruction", StepInstruction),
+                MenuItem::action("Step Frame", StepFrame),
+                MenuItem::action("Reset", ResetEmulation),
+                MenuItem::submenu(Menu {
+                    name: "Speed".into(),
+                    items: vec![
+                        MenuItem::action("0.01x", Speed001),
+                        MenuItem::action("0.25x", Speed025),
+                        MenuItem::action("0.5x", Speed050),
+                        MenuItem::action("0.75x", Speed075),
+                        MenuItem::action("1x", Speed100),
+                        MenuItem::action("1.25x", Speed125),
+                        MenuItem::action("1.5x", Speed150),
+                        MenuItem::action("1.75x", Speed175),
+                        MenuItem::action("2x", Speed200),
+                        MenuItem::action("2.25x", Speed225),
+                        MenuItem::action("2.5x", Speed250),
+                        MenuItem::action("2.75x", Speed275),
+                        MenuItem::action("3x", Speed300),
+                        MenuItem::action("3.25x", Speed325),
+                        MenuItem::action("3.5x", Speed350),
+                        MenuItem::action("3.75x", Speed375),
+                        MenuItem::action("4x", Speed400),
                     ],
-                ),
-                (
-                    "Emulation",
-                    vec![
-                        ("Run", Action::Run, Some(Code::Digit5)),
-                        ("Pause", Action::Pause, Some(Code::Digit6)),
-                        ("Reset", Action::Reset, Some(Code::Digit9)),
-                        ("Speed 0.01x", Action::Speed(0.01), None),
-                        ("Speed 0.25x", Action::Speed(0.25), None),
-                        ("Speed 0.5x", Action::Speed(0.5), None),
-                        ("Speed 0.75x", Action::Speed(0.75), None),
-                        ("Speed 1x (Normal)", Action::Speed(1.0), None),
-                        ("Speed 1.25x", Action::Speed(1.25), None),
-                        ("Speed 1.5x", Action::Speed(1.5), None),
-                        ("Speed 1.75x", Action::Speed(1.75), None),
-                        ("Speed 2x", Action::Speed(2.0), None),
-                        ("Speed 2.25x", Action::Speed(2.25), None),
-                        ("Speed 2.5x", Action::Speed(2.5), None),
-                        ("Speed 2.75x", Action::Speed(2.75), None),
-                        ("Speed 3x", Action::Speed(3.0), None),
-                        ("Speed 3.25x", Action::Speed(3.25), None),
-                        ("Speed 3.5x", Action::Speed(3.5), None),
-                        ("Speed 3.75x", Action::Speed(3.75), None),
-                        ("Speed 4x", Action::Speed(4.0), None),
-                    ],
-                ),
-                (
-                    "Debug",
-                    vec![
-                        ("Show Debugger", Action::Debug, Some(Code::KeyD)),
-                        ("Show Joypad", Action::Input, Some(Code::KeyJ)),
-                        ("Show Serial Console", Action::Serial, Some(Code::KeyL)),
-                        ("Step Instruction", Action::Step, Some(Code::Digit7)),
-                        ("Step Frame", Action::StepFrame, Some(Code::Digit8)),
-                    ],
-                ),
-            ] {
-                let submenu = Submenu::new(name, true);
-                for (title, action, key) in entries {
-                    let item = MenuItem::new(
-                        title,
-                        true,
-                        key.map(|k| Accelerator::new(Some(Modifiers::SUPER), k)),
-                    );
-                    submenu.append(&item)?;
-                    actions.push((item.id().clone(), action));
-                }
-                menu.append(&submenu)?;
-            }
-            menu.init_for_nsapp();
-            Ok(Self {
-                _menu: menu,
-                actions,
-            })
-        }
-        pub fn poll(&self) -> Vec<Action> {
-            let mut result = Vec::new();
-            while let Ok(event) = MenuEvent::receiver().try_recv() {
-                if let Some((_, action)) = self.actions.iter().find(|(id, _)| id == &event.id) {
-                    result.push(*action);
-                }
-            }
-            result
-        }
-    }
-}
-#[cfg(target_os = "macos")]
-pub use native::NativeMenu;
-
-// Used only when the native menu is unavailable, to avoid executing a shortcut twice.
-pub fn execution_shortcut(ctx: &eframe::egui::Context) -> Option<Action> {
-    use eframe::egui::{Key, Modifiers};
-    for (key, action) in [
-        (Key::J, Action::Input),
-        (Key::L, Action::Serial),
-        (Key::Num5, Action::Run),
-        (Key::Num6, Action::Pause),
-        (Key::Num7, Action::Step),
-        (Key::Num8, Action::StepFrame),
-        (Key::Num9, Action::Reset),
-    ] {
-        if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, key)) {
-            return Some(action);
-        }
-    }
-    None
+                }),
+            ],
+        },
+        Menu {
+            name: "View".into(),
+            items: vec![
+                MenuItem::action("Debugger", ToggleDebugger),
+                MenuItem::action("Detach / Dock Display", ToggleDisplay),
+                MenuItem::action("Serial Console", ToggleSerial),
+                MenuItem::action("Joypad", ToggleJoypad),
+                MenuItem::separator(),
+                MenuItem::action("Light / Dark Theme", ToggleTheme),
+            ],
+        },
+    ]);
 }
