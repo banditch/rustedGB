@@ -451,10 +451,13 @@ fn test_timer_interrupt_is_serviced_by_cpu() {
     cpu.sp = 0xFFFE;
     cpu.ime.0 = true;
 
-    // Fill HRAM with five NOP instructions.
-    for addr in 0xFF80..0xFF85 {
+    // Fill HRAM with four NOPs followed by INC B.
+    for addr in 0xFF80..0xFF84 {
         cpu.bus.write_byte(addr, 0x00).unwrap();
     }
+
+    cpu.bus.write_byte(0xFF84, 0x04).unwrap();
+    let bc_before = cpu.reg.get_pair(ux::u3::new(2));
 
     // Enable the Timer interrupt.
     cpu.bus.write_byte(0xFFFF, 0x04).unwrap();
@@ -474,22 +477,23 @@ fn test_timer_interrupt_is_serviced_by_cpu() {
     assert_eq!(cpu.bus.read_byte(0xFF05), Some(0x00));
     assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE0));
 
-    // Fifth NOP completes the four-cycle reload delay.
-    assert_eq!(cpu.step().unwrap(), 4);
-
-    assert_eq!(cpu.bus.read_byte(0xFF05), Some(0x42));
-    assert_eq!(cpu.bus.read_byte(0xFF0F), Some(0xE4));
-    assert_eq!(cpu.pc, 0xFF85);
-
-    // The next CPU step services the Timer interrupt.
+    // The next opcode fetch completes the reload and accepts the IRQ.
+    assert_eq!(cpu.pc, 0xFF84);
     assert_eq!(cpu.step().unwrap(), 20);
+
+    // TIMA continues ticking during interrupt service.
+    assert_eq!(cpu.bus.read_byte(0xFF05), Some(0x43));
+    assert_eq!(cpu.bus.timer.div, 36);
+
+    // INC B must not execute.
+    assert_eq!(cpu.reg.get_pair(ux::u3::new(2)), bc_before);
 
     // Timer interrupt vector.
     assert_eq!(cpu.pc, 0x0050);
 
     // The return address was pushed onto the stack.
     assert_eq!(cpu.sp, 0xFFFC);
-    assert_eq!(cpu.bus.read_byte(0xFFFC), Some(0x85));
+    assert_eq!(cpu.bus.read_byte(0xFFFC), Some(0x84));
     assert_eq!(cpu.bus.read_byte(0xFFFD), Some(0xFF));
 
     // The interrupt request was acknowledged.

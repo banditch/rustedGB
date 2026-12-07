@@ -73,23 +73,35 @@ impl Cpu {
         } else if self.halted.0 {
             self.t.0 = 0x4;
         } else {
-            instructor::Instructor::decode(self)?;
-            match self.ime.2 {
-                IntAct::Ei => {
-                    if ie {
-                        self.ime.0 = true;
+            let pc = self.pc;
+            let hb = self.halted.1;
+            let byte = self.fetch()?;
+
+            if self.ime.0 && !self.pending()?.is_empty() {
+                self.pc = pc;
+                self.halted.1 = hb;
+                self.handle()?;
+                self.t.0 = 0x14;
+            } else {
+                instructor::Instructor::decode(self, byte)?;
+
+                match self.ime.2 {
+                    IntAct::Ei => {
+                        if ie {
+                            self.ime.0 = true;
+                        }
+                        self.ime.1 = true;
                     }
-                    self.ime.1 = true;
-                }
-                IntAct::Di => {
-                    self.ime.0 = false;
-                    self.ime.1 = false;
-                }
-                IntAct::None => {
-                    if ie {
-                        self.ime.0 = true;
+                    IntAct::Di => {
+                        self.ime.0 = false;
+                        self.ime.1 = false;
                     }
-                    self.ime.1 = false;
+                    IntAct::None => {
+                        if ie {
+                            self.ime.0 = true;
+                        }
+                        self.ime.1 = false;
+                    }
                 }
             }
         }

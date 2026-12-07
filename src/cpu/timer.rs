@@ -31,7 +31,7 @@ impl Timer for Cpu {
     }
 
     fn reset(&mut self) {
-        self.bus.timer.div = 0x0;
+        self.bus.write_byte(0xFF04, 0x00);
     }
 }
 

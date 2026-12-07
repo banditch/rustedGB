@@ -32,12 +32,11 @@ pub(super) fn write_operand(cpu: &mut Cpu, opr: u3, val: u8) -> Result<(), Error
 }
 
 pub trait Instructor {
-    fn decode(&mut self) -> Result<(), Error>;
+    fn decode(&mut self, byte: u8) -> Result<(), Error>;
 }
 
 impl Instructor for Cpu {
-    fn decode(&mut self) -> Result<(), Error> {
-        let byte = self.fetch()?;
+    fn decode(&mut self, byte: u8) -> Result<(), Error> {
         let mut int: IntAct = IntAct::None;
         match byte {
             0x00 => Ok(()),
