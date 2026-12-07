@@ -2,7 +2,7 @@ use super::{OBJ, Object, PixelProcessingUnit, SCREEN_HEIGHT, SCREEN_WIDTH};
 
 fn enabled_ppu() -> PixelProcessingUnit {
     let mut ppu = PixelProcessingUnit::default();
-    ppu.lcdc = 0x80;
+    ppu.lcdc.0 = 0x80;
     ppu
 }
 
@@ -16,7 +16,7 @@ fn test_ppu_stays_idle_when_lcd_is_disabled() {
     assert_eq!(ppu.ly, 0);
     assert_eq!(ppu.stat, 0x04);
 
-    ppu.lcdc = 0x80;
+    ppu.lcdc.0 = 0x80;
     ppu.tick(500);
 
     assert_eq!(ppu.t, 44);
@@ -24,7 +24,7 @@ fn test_ppu_stays_idle_when_lcd_is_disabled() {
 
     let stat = ppu.stat;
 
-    ppu.lcdc = 0x00;
+    ppu.lcdc.0 = 0x00;
     ppu.tick(1000);
 
     assert_eq!(ppu.t, 44);
@@ -35,38 +35,27 @@ fn test_ppu_stays_idle_when_lcd_is_disabled() {
 #[test]
 fn test_ppu_visible_scanline_mode_boundaries() {
     let mut ppu = enabled_ppu();
-
     ppu.tick(0);
-    assert_eq!(ppu.stat & 0x03, 2);
-
-    // OAM Scan: dots 0-79.
-    ppu.tick(79);
-    assert_eq!(ppu.t, 79);
-    assert_eq!(ppu.stat & 0x03, 2);
-
-    // Pixel Transfer begins at dot 80.
+    assert_eq!(ppu.stat & 3, 0);
+    ppu.tick(4);
+    assert_eq!(ppu.stat & 3, 2);
+    ppu.tick(77);
+    assert_eq!(ppu.t, 81);
+    assert_eq!(ppu.stat & 3, 2);
     ppu.tick(1);
-    assert_eq!(ppu.t, 80);
-    assert_eq!(ppu.stat & 0x03, 3);
-
-    ppu.tick(171);
-    assert_eq!(ppu.t, 251);
-    assert_eq!(ppu.stat & 0x03, 3);
-
-    // HBlank begins at dot 252.
-    ppu.tick(1);
+    assert_eq!(ppu.stat & 3, 3);
+    ppu.tick(170);
     assert_eq!(ppu.t, 252);
-    assert_eq!(ppu.stat & 0x03, 0);
-
-    ppu.tick(203);
-    assert_eq!(ppu.t, 455);
-    assert_eq!(ppu.stat & 0x03, 0);
-
-    // The next scanline begins at dot 456.
+    assert_eq!(ppu.stat & 3, 3);
     ppu.tick(1);
-    assert_eq!(ppu.t, 0);
+    assert_eq!(ppu.t, 253);
+    assert_eq!(ppu.stat & 3, 0);
+    ppu.tick(203);
     assert_eq!(ppu.ly, 1);
-    assert_eq!(ppu.stat & 0x03, 2);
+    assert_eq!(ppu.t, 0);
+    assert_eq!(ppu.stat & 3, 0);
+    ppu.tick(4);
+    assert_eq!(ppu.stat & 3, 2);
 }
 
 #[test]
@@ -126,7 +115,7 @@ fn test_ppu_wraps_to_scanline_zero_after_vblank() {
 
     assert_eq!(ppu.ly, 0);
     assert_eq!(ppu.t, 0);
-    assert_eq!(ppu.stat & 0x03, 2);
+    assert_eq!(ppu.stat & 0x03, 0);
 
     // LY and LYC are both zero after wrapping.
     assert_eq!(ppu.stat & 0x04, 0x04);
@@ -150,9 +139,11 @@ fn test_ppu_updates_lyc_coincidence_when_ly_changes() {
     ppu.tick(456);
 
     assert_eq!(ppu.ly, 2);
+    assert_eq!(ppu.stat & 0x04, 0);
+    ppu.tick(4);
     assert_eq!(ppu.stat & 0x04, 0x04);
 
-    ppu.tick(456);
+    ppu.tick(452);
 
     assert_eq!(ppu.ly, 3);
     assert_eq!(ppu.stat & 0x04, 0);
@@ -165,22 +156,22 @@ fn test_ppu_preserves_stat_interrupt_enable_bits() {
     // Enable all STAT interrupt sources.
     ppu.stat |= 0x78;
 
-    ppu.tick(80);
+    ppu.tick(82);
 
     assert_eq!(ppu.stat & 0x78, 0x78);
     assert_eq!(ppu.stat & 0x03, 3);
     assert_eq!(ppu.stat & 0x04, 0x04);
 
-    ppu.tick(172);
+    ppu.tick(171);
 
     assert_eq!(ppu.stat & 0x78, 0x78);
     assert_eq!(ppu.stat & 0x03, 0);
 
-    ppu.tick(204);
+    ppu.tick(203);
 
     assert_eq!(ppu.ly, 1);
     assert_eq!(ppu.stat & 0x78, 0x78);
-    assert_eq!(ppu.stat & 0x03, 2);
+    assert_eq!(ppu.stat & 0x03, 0);
     assert_eq!(ppu.stat & 0x04, 0);
 }
 
@@ -209,22 +200,24 @@ fn test_stat_irq_triggers_on_hblank_entry() {
     ppu.tick(251);
     assert_eq!(ppu.stat & 0x03, 3);
 
-    // Entering HBlank must trigger one STAT interrupt.
+    // STAT IRQ precedes the visible HBlank transition.
     assert_eq!(ppu.tick(1), 0x02);
     assert_eq!(ppu.t, 252);
-    assert_eq!(ppu.stat & 0x03, 0);
+    assert_eq!(ppu.stat & 0x03, 3);
+    assert_eq!(ppu.tick(1), 0);
+    assert_eq!(ppu.stat & 3, 0);
 
     // Remaining in HBlank must not retrigger the interrupt.
     assert_eq!(ppu.tick(100), 0x00);
     assert_eq!(ppu.tick(0), 0x00);
 
     // Advance to the next scanline.
-    assert_eq!(ppu.tick(104), 0x00);
+    assert_eq!(ppu.tick(103), 0x00);
     assert_eq!(ppu.ly, 1);
-    assert_eq!(ppu.stat & 0x03, 2);
+    assert_eq!(ppu.stat & 0x03, 0);
 
     // Entering HBlank again must trigger another interrupt.
-    assert_eq!(ppu.tick(252), 0x02);
+    assert_eq!(ppu.tick(253), 0x02);
     assert_eq!(ppu.stat & 0x03, 0);
 }
 
@@ -235,22 +228,22 @@ fn test_stat_irq_triggers_on_oam_scan_entry() {
     // Enable the mode 2 (OAM Scan) interrupt.
     ppu.stat |= 0x20;
 
-    // The PPU starts in mode 2.
+    // Mode 2 IRQ precedes the visible mode.
     assert_eq!(ppu.tick(0), 0x02);
-    assert_eq!(ppu.stat & 0x03, 2);
+    assert_eq!(ppu.stat & 0x03, 0);
 
     // Staying in mode 2 must not retrigger.
     assert_eq!(ppu.tick(40), 0x00);
 
     // Leave mode 2.
-    assert_eq!(ppu.tick(40), 0x00);
+    assert_eq!(ppu.tick(42), 0x00);
     assert_eq!(ppu.stat & 0x03, 3);
 
-    // The next scanline begins in mode 2.
-    assert_eq!(ppu.tick(376), 0x02);
+    // The next scanline begins with a mode 2 IRQ.
+    assert_eq!(ppu.tick(374), 0x02);
     assert_eq!(ppu.ly, 1);
     assert_eq!(ppu.t, 0);
-    assert_eq!(ppu.stat & 0x03, 2);
+    assert_eq!(ppu.stat & 0x03, 0);
 }
 
 #[test]
@@ -289,12 +282,14 @@ fn test_stat_irq_triggers_on_lyc_coincidence() {
     assert_eq!(ppu.stat & 0x04, 0);
 
     // LY reaches LYC.
-    assert_eq!(ppu.tick(456), 0x02);
+    assert_eq!(ppu.tick(456), 0);
+    assert_eq!(ppu.stat & 4, 0);
+    assert_eq!(ppu.tick(4), 2);
     assert_eq!(ppu.ly, 2);
     assert_eq!(ppu.stat & 0x04, 0x04);
 
     // Coincidence remains active throughout the scanline.
-    assert_eq!(ppu.tick(80), 0x00);
+    assert_eq!(ppu.tick(76), 0x00);
     assert_eq!(ppu.tick(172), 0x00);
 
     // LY changes, clearing the coincidence flag.
@@ -319,11 +314,11 @@ fn test_stat_irq_does_not_retrigger_while_shared_signal_stays_high() {
 
     // Entering HBlank must not retrigger because the
     // shared STAT interrupt line was already high.
-    assert_eq!(ppu.tick(172), 0x00);
+    assert_eq!(ppu.tick(173), 0x00);
     assert_eq!(ppu.stat & 0x03, 0);
 
     // At the next scanline, LY no longer matches LYC.
-    assert_eq!(ppu.tick(204), 0x00);
+    assert_eq!(ppu.tick(203), 0x00);
     assert_eq!(ppu.ly, 1);
 
     // The shared signal can rise again on the next HBlank.
@@ -337,12 +332,12 @@ fn test_stat_irq_detects_intermediate_mode_transitions() {
     // Enable only the HBlank interrupt.
     ppu.stat |= 0x08;
 
-    // A single call crosses modes 2, 3, 0, and returns to 2.
+    // A single call crosses modes 2, 3, 0, and returns to line-start mode 0.
     assert_eq!(ppu.tick(456), 0x02);
 
     assert_eq!(ppu.ly, 1);
     assert_eq!(ppu.t, 0);
-    assert_eq!(ppu.stat & 0x03, 2);
+    assert_eq!(ppu.stat & 0x03, 0);
 
     // The final mode is not HBlank, but its interrupt
     // must not have been lost.
@@ -374,30 +369,85 @@ fn test_ppu_combines_vblank_and_stat_requests() {
 #[test]
 fn test_stat_irq_stays_inactive_when_lcd_is_disabled() {
     let mut ppu = PixelProcessingUnit::default();
-
-    // Enable the mode 2 STAT interrupt while LCD is disabled.
-    ppu.stat |= 0x20;
-
-    assert_eq!(ppu.tick(1000), 0x00);
-    assert_eq!(ppu.ly, 0);
+    ppu.stat |= 0x40;
+    assert_eq!(ppu.tick(1000), 0);
+    assert!(ppu.set_lcdc(0x80));
+    assert!(ppu.stat_irq);
+    assert!(!ppu.set_lcdc(0));
+    assert_eq!(ppu.tick(1000), 0);
     assert_eq!(ppu.t, 0);
+    assert!(!ppu.stat_req());
+    assert!(!ppu.set_lcdc(0x80)); // Coincidence did not acquire a new edge.
+    ppu.set_lyc(1);
+    assert!(!ppu.stat_req());
+    ppu.set_lyc(0);
+    assert!(ppu.stat_req());
+}
 
-    // Enabling LCD allows the mode 2 condition to trigger.
-    ppu.lcdc = 0x80;
+#[test]
+fn lcd_startup_skips_visible_oam_mode() {
+    let mut ppu = PixelProcessingUnit::default();
+    ppu.stat |= 0x20;
+    assert!(!ppu.set_lcdc(0x80));
+    assert_eq!(ppu.t, 4);
+    assert_eq!(ppu.stat & 3, 0);
+    assert_eq!(ppu.tick(77), 0);
+    assert_eq!(ppu.stat & 3, 0);
+    assert_eq!(ppu.tick(1), 0);
+    assert_eq!(ppu.stat & 3, 3);
+    assert_eq!(ppu.tick(374), 2);
+    assert_eq!(ppu.ly, 1);
+    assert_eq!(ppu.stat & 3, 0);
+}
 
-    assert_eq!(ppu.tick(0), 0x02);
-    assert_eq!(ppu.tick(20), 0x00);
+#[test]
+fn mode3_scroll_penalty_is_latched_at_entry() {
+    for scroll in 0..8u8 {
+        let mut ppu = enabled_ppu();
+        ppu.scx = scroll;
+        ppu.tick(82);
+        assert_eq!(ppu.mode3_end, 254 + u16::from(scroll));
+        ppu.scx = scroll ^ 7;
+        ppu.tick(170 + u16::from(scroll));
+        assert_eq!(ppu.stat & 3, 3);
+        ppu.tick(1);
+        assert_eq!(ppu.stat & 3, 0);
+        assert!(!ppu.is_vram_accessible());
+        ppu.tick(1);
+        assert!(ppu.is_vram_accessible());
+    }
+}
 
-    // Disabling LCD prevents further requests.
-    ppu.lcdc = 0x00;
+#[test]
+fn normal_line_read_write_access_has_distinct_boundaries() {
+    let mut ppu = enabled_ppu();
+    ppu.tick(0);
+    assert!(!ppu.is_oam_accessible());
+    assert!(ppu.is_oam_writable());
+    ppu.tick(4);
+    assert!(!ppu.is_oam_writable());
+    ppu.tick(76);
+    assert_eq!(ppu.stat & 3, 2);
+    assert!(!ppu.is_oam_accessible());
+    assert!(ppu.is_oam_writable());
+    assert!(!ppu.is_vram_accessible());
+    assert!(ppu.is_vram_writable());
+    ppu.tick(2);
+    assert!(!ppu.is_oam_writable());
+    assert!(!ppu.is_vram_writable());
+}
 
-    assert_eq!(ppu.tick(1000), 0x00);
-    assert_eq!(ppu.t, 20);
-
-    // The interrupt line can rise again after enabling LCD.
-    ppu.lcdc = 0x80;
-
-    assert_eq!(ppu.tick(0), 0x02);
+#[test]
+fn mode2_stat_source_pulses_on_vblank_entry() {
+    let mut ppu = enabled_ppu();
+    ppu.stat |= 0x20;
+    ppu.ly = 143;
+    ppu.t = 455;
+    assert_eq!(ppu.tick(1), 3);
+    assert_eq!(ppu.stat & 3, 1);
+    assert!(ppu.stat_irq);
+    assert_eq!(ppu.tick(4), 0);
+    assert!(!ppu.stat_irq);
 }
 
 use ux::u2;
@@ -492,8 +542,8 @@ fn tile_row_bit_order() {
 fn tile_address_unsigned() {
     let mut ppu = PixelProcessingUnit::default();
 
-    // LCDC bit 4 = 1: unsigned addressing.
-    ppu.lcdc = 0x10;
+    // lcdc.0 bit 4 = 1: unsigned addressing.
+    ppu.lcdc.0 = 0x10;
 
     let cases: [(u8, u16); 8] = [
         (0x00, 0x8000),
@@ -528,8 +578,8 @@ fn tile_address_unsigned() {
 fn tile_address_signed() {
     let mut ppu = PixelProcessingUnit::default();
 
-    // LCDC bit 4 = 0: signed addressing.
-    ppu.lcdc = 0x00;
+    // lcdc.0 bit 4 = 0: signed addressing.
+    ppu.lcdc.0 = 0x00;
 
     let cases: [(u8, u16); 8] = [
         (0x00, 0x9000),
@@ -565,7 +615,7 @@ fn tile_row_from_vram() {
     let mut ppu = PixelProcessingUnit::default();
 
     // Use unsigned addressing.
-    ppu.lcdc = 0x10;
+    ppu.lcdc.0 = 0x10;
 
     // Tile 5 starts at 0x8050.
     let index: usize = 0x0050;
@@ -607,7 +657,7 @@ fn tile_row_from_vram() {
     assert_eq!(ppu.get_tile_row(6, 0), [u2::new(0); 8]);
 
     // Switch to signed addressing.
-    ppu.lcdc = 0x00;
+    ppu.lcdc.0 = 0x00;
 
     // Tile 5 now starts at 0x9050.
     ppu.vram[0x1050] = 0x00;
@@ -616,7 +666,7 @@ fn tile_row_from_vram() {
     assert_eq!(ppu.get_tile_row(5, 0), [u2::new(2); 8]);
 
     // Switch back to unsigned addressing.
-    ppu.lcdc = 0x10;
+    ppu.lcdc.0 = 0x10;
 
     assert_eq!(ppu.get_tile_row(5, 0), [u2::new(1); 8]);
 }
@@ -626,7 +676,7 @@ fn tile_row_last_tile() {
     let mut ppu = PixelProcessingUnit::default();
 
     // Unsigned addressing.
-    ppu.lcdc = 0x10;
+    ppu.lcdc.0 = 0x10;
 
     // Tile 255, row 7: addresses 0x8FFE and 0x8FFF.
     ppu.vram[0x0FFE] = 0x55;
@@ -638,7 +688,7 @@ fn tile_row_last_tile() {
     );
 
     // Signed addressing.
-    ppu.lcdc = 0x00;
+    ppu.lcdc.0 = 0x00;
 
     // Tile -1 points to the same physical tile.
     assert_eq!(
@@ -807,7 +857,7 @@ fn palette_all_possible_values() {
 #[test]
 fn bg_tile_map_address_low() {
     let mut ppu = PixelProcessingUnit::default();
-    ppu.lcdc = 0x00;
+    ppu.lcdc.0 = 0x00;
 
     assert_eq!(ppu.bg_tile_map_address(), 0x9800);
 }
@@ -815,7 +865,7 @@ fn bg_tile_map_address_low() {
 #[test]
 fn bg_tile_map_address_high() {
     let mut ppu = PixelProcessingUnit::default();
-    ppu.lcdc = 0x08;
+    ppu.lcdc.0 = 0x08;
 
     assert_eq!(ppu.bg_tile_map_address(), 0x9C00);
 }
@@ -823,7 +873,7 @@ fn bg_tile_map_address_high() {
 #[test]
 fn bg_tile_id_map_low() {
     let mut ppu = PixelProcessingUnit::default();
-    ppu.lcdc = 0x00;
+    ppu.lcdc.0 = 0x00;
 
     ppu.vram[0x1800] = 0x12;
     ppu.vram[0x1843] = 0x34;
@@ -839,7 +889,7 @@ fn bg_tile_id_map_low() {
 #[test]
 fn bg_tile_id_map_high() {
     let mut ppu = PixelProcessingUnit::default();
-    ppu.lcdc = 0x08;
+    ppu.lcdc.0 = 0x08;
 
     ppu.vram[0x1C00] = 0x12;
     ppu.vram[0x1C43] = 0x34;
@@ -855,7 +905,7 @@ fn bg_tile_id_map_high() {
 #[test]
 fn bg_pixel_inside_tile() {
     let mut ppu = PixelProcessingUnit::default();
-    ppu.lcdc = 0x11;
+    ppu.lcdc.0 = 0x11;
 
     ppu.vram[0x1800] = 1;
 
@@ -873,7 +923,7 @@ fn bg_pixel_inside_tile() {
 #[test]
 fn bg_pixel_tile_boundaries() {
     let mut ppu = PixelProcessingUnit::default();
-    ppu.lcdc = 0x11;
+    ppu.lcdc.0 = 0x11;
 
     ppu.vram[0x1800] = 0;
     ppu.vram[0x1801] = 1;
@@ -899,7 +949,7 @@ fn bg_pixel_tile_boundaries() {
 #[test]
 fn bg_pixel_max_coordinates() {
     let mut ppu = PixelProcessingUnit::default();
-    ppu.lcdc = 0x19;
+    ppu.lcdc.0 = 0x19;
 
     ppu.vram[0x1FFF] = 1;
 
@@ -915,7 +965,7 @@ fn bg_pixel_max_coordinates() {
 #[test]
 fn bg_pixel_signed_tile_addressing() {
     let mut ppu = PixelProcessingUnit::default();
-    ppu.lcdc = 0x01;
+    ppu.lcdc.0 = 0x01;
 
     // Tile ID -1 points to address 0x8FF0.
     ppu.vram[0x1800] = 0xFF;
@@ -931,7 +981,7 @@ fn bg_pixel_signed_tile_addressing() {
 #[test]
 fn bg_scanline_full_width() {
     let mut ppu = PixelProcessingUnit::default();
-    ppu.lcdc = 0x91;
+    ppu.lcdc.0 = 0x91;
     ppu.bgp = 0xE4;
     ppu.ly = 0;
 
@@ -949,7 +999,7 @@ fn bg_scanline_full_width() {
 #[test]
 fn bg_scanline_palette_mapping() {
     let mut ppu = PixelProcessingUnit::default();
-    ppu.lcdc = 0x91;
+    ppu.lcdc.0 = 0x91;
     ppu.bgp = 0x1B;
 
     // Raw color 1 becomes shade 2.
@@ -963,7 +1013,7 @@ fn bg_scanline_palette_mapping() {
 #[test]
 fn bg_scanline_horizontal_scroll() {
     let mut ppu = PixelProcessingUnit::default();
-    ppu.lcdc = 0x91;
+    ppu.lcdc.0 = 0x91;
     ppu.bgp = 0xE4;
     ppu.scx = 7;
 
@@ -986,7 +1036,7 @@ fn bg_scanline_horizontal_scroll() {
 #[test]
 fn bg_scanline_vertical_scroll() {
     let mut ppu = PixelProcessingUnit::default();
-    ppu.lcdc = 0x91;
+    ppu.lcdc.0 = 0x91;
     ppu.bgp = 0xE4;
     ppu.ly = 5;
     ppu.scy = 6;
@@ -1009,7 +1059,7 @@ fn bg_scanline_vertical_scroll() {
 #[test]
 fn bg_scanline_scroll_wrapping() {
     let mut ppu = PixelProcessingUnit::default();
-    ppu.lcdc = 0x91;
+    ppu.lcdc.0 = 0x91;
     ppu.bgp = 0xE4;
 
     ppu.scx = 255;
@@ -1038,7 +1088,7 @@ fn bg_scanline_scroll_wrapping() {
 #[test]
 fn bg_scanline_disabled() {
     let mut ppu = PixelProcessingUnit::default();
-    ppu.lcdc = 0x90;
+    ppu.lcdc.0 = 0x90;
     ppu.bgp = 0xFF;
     ppu.ly = 10;
 
@@ -1061,7 +1111,7 @@ fn bg_render_at_mode3_end() {
     ppu.bgp = 0xE4;
     ppu.vram[0x0000] = 0xFF;
 
-    ppu.tick(247);
+    ppu.tick(248);
 
     assert_eq!(ppu.stat & 0x03, 3);
     assert_eq!(ppu.framebuffer[0][0], u2::new(0));
@@ -1096,10 +1146,10 @@ fn bg_render_multiple_scanlines_and_vblank() {
     ppu.vram[0x0004] = 0xFF;
     ppu.vram[0x0005] = 0xFF;
 
-    ppu.tick(456 * 2 + 248);
+    ppu.tick(456 * 2 + 249);
 
     assert_eq!(ppu.ly, 2);
-    assert_eq!(ppu.t, 252);
+    assert_eq!(ppu.t, 253);
 
     assert_eq!(ppu.framebuffer[0], [u2::new(1); SCREEN_WIDTH]);
 
@@ -1110,7 +1160,7 @@ fn bg_render_multiple_scanlines_and_vblank() {
     assert_eq!(ppu.framebuffer[3], [u2::new(0); SCREEN_WIDTH]);
 
     // Enter VBlank.
-    ppu.tick(456 * 142 - 252);
+    ppu.tick(456 * 142 - 253);
 
     assert_eq!(ppu.ly, 144);
     assert_eq!(ppu.stat & 0x03, 1);
@@ -1132,7 +1182,7 @@ fn bg_render_multiple_scanlines_and_vblank() {
 #[test]
 fn window_tile_map_address_low() {
     let mut ppu = PixelProcessingUnit::default();
-    ppu.lcdc = 0x00;
+    ppu.lcdc.0 = 0x00;
 
     assert_eq!(ppu.window_tile_map_address(), 0x9800);
 }
@@ -1140,7 +1190,7 @@ fn window_tile_map_address_low() {
 #[test]
 fn window_tile_map_address_high() {
     let mut ppu = PixelProcessingUnit::default();
-    ppu.lcdc = 0x40;
+    ppu.lcdc.0 = 0x40;
 
     assert_eq!(ppu.window_tile_map_address(), 0x9C00);
 }
@@ -1150,7 +1200,7 @@ fn window_tile_map_independent_from_background() {
     let mut ppu = PixelProcessingUnit::default();
 
     for lcdc in 0..=u8::MAX {
-        ppu.lcdc = lcdc;
+        ppu.lcdc.0 = lcdc;
 
         let bg_expected = if lcdc & 0x08 == 0 { 0x9800 } else { 0x9C00 };
 
@@ -1172,7 +1222,7 @@ fn window_default_state() {
 fn window_render_disabled() {
     let mut ppu = PixelProcessingUnit::default();
 
-    ppu.lcdc = 0x91;
+    ppu.lcdc.0 = 0x91;
     ppu.window = (0, true);
     ppu.wx = 7;
 
@@ -1189,7 +1239,7 @@ fn window_render_disabled() {
 fn window_render_background_disabled() {
     let mut ppu = PixelProcessingUnit::default();
 
-    ppu.lcdc = 0xB0;
+    ppu.lcdc.0 = 0xB0;
     ppu.window = (0, true);
     ppu.wx = 7;
 
@@ -1206,7 +1256,7 @@ fn window_render_background_disabled() {
 fn window_render_y_not_triggered() {
     let mut ppu = PixelProcessingUnit::default();
 
-    ppu.lcdc = 0xB1;
+    ppu.lcdc.0 = 0xB1;
     ppu.window = (0, false);
     ppu.wx = 7;
 
@@ -1223,7 +1273,7 @@ fn window_render_y_not_triggered() {
 fn window_render_full_width() {
     let mut ppu = PixelProcessingUnit::default();
 
-    ppu.lcdc = 0xB1;
+    ppu.lcdc.0 = 0xB1;
     ppu.bgp = 0xE4;
     ppu.wx = 7;
     ppu.window = (0, true);
@@ -1245,7 +1295,7 @@ fn window_render_full_width() {
 fn window_render_horizontal_position() {
     let mut ppu = PixelProcessingUnit::default();
 
-    ppu.lcdc = 0xB1;
+    ppu.lcdc.0 = 0xB1;
     ppu.bgp = 0xE4;
     ppu.wx = 67;
     ppu.window = (0, true);
@@ -1273,7 +1323,7 @@ fn window_render_horizontal_position() {
 fn window_render_negative_x() {
     let mut ppu = PixelProcessingUnit::default();
 
-    ppu.lcdc = 0xB1;
+    ppu.lcdc.0 = 0xB1;
     ppu.bgp = 0xE4;
     ppu.wx = 0;
     ppu.window = (0, true);
@@ -1301,7 +1351,7 @@ fn window_render_negative_x() {
 fn window_render_rightmost_pixel() {
     let mut ppu = PixelProcessingUnit::default();
 
-    ppu.lcdc = 0xB1;
+    ppu.lcdc.0 = 0xB1;
     ppu.bgp = 0xE4;
     ppu.wx = 166;
     ppu.window = (0, true);
@@ -1324,7 +1374,7 @@ fn window_render_rightmost_pixel() {
 fn window_render_outside_screen() {
     let mut ppu = PixelProcessingUnit::default();
 
-    ppu.lcdc = 0xB1;
+    ppu.lcdc.0 = 0xB1;
     ppu.bgp = 0xE4;
     ppu.window = (0, true);
 
@@ -1345,7 +1395,7 @@ fn window_render_outside_screen() {
 fn window_render_internal_coordinates_and_palette() {
     let mut ppu = PixelProcessingUnit::default();
 
-    ppu.lcdc = 0xF1;
+    ppu.lcdc.0 = 0xF1;
     ppu.bgp = 0x1B;
     ppu.wx = 7;
     ppu.wy = 30;
@@ -1379,7 +1429,7 @@ fn window_render_internal_coordinates_and_palette() {
 fn window_line_counter_pause_and_resume() {
     let mut ppu = PixelProcessingUnit::default();
 
-    ppu.lcdc = 0xB1;
+    ppu.lcdc.0 = 0xB1;
     ppu.bgp = 0xE4;
     ppu.wx = 7;
     ppu.window = (0, true);
@@ -1399,7 +1449,7 @@ fn window_line_counter_pause_and_resume() {
 
     // Disable the window.
     ppu.ly = 1;
-    ppu.lcdc &= !0x20;
+    ppu.lcdc.0 &= !0x20;
 
     ppu.render_window_scanline();
 
@@ -1407,7 +1457,7 @@ fn window_line_counter_pause_and_resume() {
 
     // Move the window outside the screen.
     ppu.ly = 2;
-    ppu.lcdc |= 0x20;
+    ppu.lcdc.0 |= 0x20;
     ppu.wx = 167;
 
     ppu.render_window_scanline();
@@ -1473,7 +1523,7 @@ fn window_render_after_background() {
     // Window tile: color 2.
     ppu.vram[0x0011] = 0xFF;
 
-    ppu.tick(247);
+    ppu.tick(248);
 
     assert_eq!(ppu.window.0, 0);
     assert_eq!(ppu.framebuffer[0][60], u2::new(0));
@@ -1635,7 +1685,7 @@ fn obj_height_lcdc_selection() {
     let mut ppu = PixelProcessingUnit::default();
 
     for lcdc in 0..=u8::MAX {
-        ppu.lcdc = lcdc;
+        ppu.lcdc.0 = lcdc;
 
         let expected = if lcdc & 0x04 == 0 { 8 } else { 16 };
 
@@ -1671,7 +1721,7 @@ fn obj_scanline_intersection_8x8() {
 #[test]
 fn obj_scanline_intersection_8x16() {
     let mut ppu = PixelProcessingUnit::default();
-    ppu.lcdc = 0x04;
+    ppu.lcdc.0 = 0x04;
 
     let obj = Object {
         y: 56,
@@ -1780,7 +1830,7 @@ fn obj_tile_address_independent_of_lcdc() {
     let mut ppu = PixelProcessingUnit::default();
 
     for lcdc in [0x00, 0x10] {
-        ppu.lcdc = lcdc;
+        ppu.lcdc.0 = lcdc;
 
         for tile_id in 0..=u8::MAX {
             assert_eq!(
@@ -1824,7 +1874,7 @@ fn obj_row_8x8() {
 #[test]
 fn obj_row_8x16_even_and_odd_tiles() {
     let mut ppu = prepare_object_ppu();
-    ppu.lcdc |= 0x04;
+    ppu.lcdc.0 |= 0x04;
 
     write_object_tile_row(&mut ppu, 4, 0, 0xFF, 0x00);
     write_object_tile_row(&mut ppu, 4, 7, 0x00, 0xFF);
@@ -1879,7 +1929,7 @@ fn obj_row_y_flip_8x8() {
 #[test]
 fn obj_row_y_flip_8x16() {
     let mut ppu = prepare_object_ppu();
-    ppu.lcdc |= 0x04;
+    ppu.lcdc.0 |= 0x04;
 
     let obj = Object {
         y: 16,
@@ -1994,7 +2044,7 @@ fn obj_render_disabled() {
     ppu.select_objects();
     ppu.sort_objects();
 
-    ppu.lcdc &= !0x02;
+    ppu.lcdc.0 &= !0x02;
     ppu.framebuffer[0].fill(u2::new(1));
 
     ppu.render_object_scanline();
@@ -2171,7 +2221,7 @@ fn obj_priority_uses_raw_bg_and_window_colors() {
     // Enable BG, Window and OBJ.
     // BG map: 0x9800.
     // Window map: 0x9C00.
-    ppu.lcdc = 0xF3;
+    ppu.lcdc.0 = 0xF3;
 
     // Every BG color becomes white.
     ppu.bgp = 0x00;
@@ -2210,7 +2260,7 @@ fn obj_priority_uses_raw_bg_and_window_colors() {
     }
 
     // Disabling BG must clear all previous raw indices.
-    ppu.lcdc &= !0x01;
+    ppu.lcdc.0 &= !0x01;
 
     ppu.render_bg_scanline();
     ppu.render_window_scanline();
@@ -2227,11 +2277,12 @@ fn obj_priority_uses_raw_bg_and_window_colors() {
 fn obj_tick_selection_and_rendering() {
     let mut ppu = prepare_object_ppu();
 
-    write_test_object(&mut ppu, 0, 16, 8, 1, 0);
+    ppu.tick(452); // Skip the startup line without OAM scan.
+    write_test_object(&mut ppu, 0, 17, 8, 1, 0);
     write_object_tile_row(&mut ppu, 1, 0, 0xFF, 0xFF);
 
     // Before the end of mode 2.
-    ppu.tick(75);
+    ppu.tick(81);
 
     assert_eq!(ppu.objects.1, 0);
     assert_eq!(ppu.stat & 0x03, 2);
@@ -2243,23 +2294,23 @@ fn obj_tick_selection_and_rendering() {
     assert_eq!(ppu.stat & 0x03, 3);
 
     // Before the end of mode 3.
-    ppu.tick(171);
+    ppu.tick(181);
 
-    assert_eq!(ppu.t, 251);
-    assert_eq!(ppu.framebuffer[0][0], u2::new(0));
+    assert_eq!(ppu.t, 263);
+    assert_eq!(ppu.framebuffer[1][0], u2::new(0));
 
     // End of mode 3.
     ppu.tick(1);
 
-    assert_eq!(ppu.t, 252);
+    assert_eq!(ppu.t, 264);
     assert_eq!(ppu.stat & 0x03, 0);
-    assert_eq!(ppu.framebuffer[0][0], u2::new(3));
+    assert_eq!(ppu.framebuffer[1][0], u2::new(3));
 
     // HBlank must not render the scanline again.
     ppu.obp0 = 0x00;
     ppu.tick(4);
 
-    assert_eq!(ppu.framebuffer[0][0], u2::new(3));
+    assert_eq!(ppu.framebuffer[1][0], u2::new(3));
 }
 
 #[test]
@@ -2298,7 +2349,7 @@ fn obj_height_change_between_modes() {
     let mut ppu = prepare_object_ppu();
 
     // Enable 8x16 objects.
-    ppu.lcdc |= 0x04;
+    ppu.lcdc.0 |= 0x04;
 
     ppu.ly = 12;
 
@@ -2312,7 +2363,7 @@ fn obj_height_change_between_modes() {
     assert_eq!(ppu.objects.1, 1);
 
     // Switch to 8x8 before rendering.
-    ppu.lcdc &= !0x04;
+    ppu.lcdc.0 &= !0x04;
 
     ppu.framebuffer[12].fill(u2::new(2));
 

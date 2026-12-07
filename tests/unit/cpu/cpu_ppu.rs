@@ -5,7 +5,7 @@ const VRAM_END: u16 = 0x9FFF;
 const OAM_START: u16 = 0xFE00;
 const OAM_END: u16 = 0xFE9F;
 
-const LCDC: u16 = 0xFF40;
+const lcdc: u16 = 0xFF40;
 const STAT: u16 = 0xFF41;
 const DMA_REGISTER: u16 = 0xFF46;
 
@@ -21,7 +21,7 @@ fn create_cpu() -> Cpu {
 }
 
 fn enable_lcd(cpu: &mut Cpu) {
-    cpu.bus.write_byte(LCDC, 0x80).unwrap();
+    cpu.bus.write_byte(lcdc, 0x80).unwrap();
 }
 
 fn current_mode(cpu: &Cpu) -> u8 {
@@ -107,7 +107,7 @@ fn ppu_mode_2_memory_access() {
 
     enable_lcd(&mut cpu);
 
-    // Enabling LCD starts OAM scan.
+    cpu.bus.ppu.tick(456); // Start a normal scanline at dot 4.
     assert_eq!(current_mode(&cpu), 2);
 
     assert!(cpu.bus.ppu.is_vram_accessible());
@@ -157,7 +157,7 @@ fn ppu_lcd_disabled_memory_access() {
     assert_access(&mut cpu, OAM_START, false);
 
     // Disable LCD through the CPU.
-    assert_eq!(cpu.write_mem(LCDC, 0x00), Some(()));
+    assert_eq!(cpu.write_mem(lcdc, 0x00), Some(()));
 
     assert_eq!(current_mode(&cpu), 0);
 
@@ -218,54 +218,28 @@ fn ppu_memory_access_boundaries() {
 #[test]
 fn ppu_memory_access_mode_transition() {
     let mut cpu = create_cpu();
-
     enable_lcd(&mut cpu);
-
-    // Mode 2: four cycles before mode 3.
-    cpu.bus.ppu.tick(72);
-
+    cpu.bus.ppu.tick(452 + 76);
     assert_eq!(current_mode(&cpu), 2);
     assert!(cpu.bus.ppu.is_vram_accessible());
-
-    // The memory access consumes four cycles.
-    // Mode 3 starts before the actual read.
     assert_eq!(cpu.read_mem(VRAM_START), Some(0xFF));
-
     assert_eq!(cpu.bus.ppu.t, 80);
-    assert_eq!(current_mode(&cpu), 3);
-
-    // Advance to four cycles before HBlank.
-    cpu.bus.ppu.tick(168);
-
-    assert_eq!(cpu.bus.ppu.t, 248);
-    assert_eq!(current_mode(&cpu), 3);
-
-    // The read crosses into mode 0.
-    assert_eq!(cpu.read_mem(VRAM_START), Some(0x12));
-
+    assert_eq!(current_mode(&cpu), 2); // Read blocks before STAT changes.
+    cpu.bus.ppu.tick(172);
     assert_eq!(cpu.bus.ppu.t, 252);
+    assert_eq!(current_mode(&cpu), 3);
+    assert_eq!(cpu.read_mem(VRAM_START), Some(0x12));
+    assert_eq!(cpu.bus.ppu.t, 256);
     assert_eq!(current_mode(&cpu), 0);
-
-    // OAM is also accessible during HBlank.
     assert_eq!(cpu.read_mem(OAM_START), Some(0x34));
-
-    // Advance to four cycles before the next scanline.
-    cpu.bus.ppu.tick(196);
-
+    cpu.bus.ppu.tick(192);
     assert_eq!(cpu.bus.ppu.t, 452);
-    assert_eq!(current_mode(&cpu), 0);
-
-    // The write crosses into mode 2 and is blocked.
     assert_eq!(cpu.write_mem(OAM_START, 0xAB), Some(()));
-
-    assert_eq!(cpu.bus.ppu.ly, 1);
+    assert_eq!(cpu.bus.ppu.ly, 2);
     assert_eq!(cpu.bus.ppu.t, 0);
-    assert_eq!(current_mode(&cpu), 2);
-
-    // Actual OAM content must remain unchanged.
-    assert_eq!(cpu.bus.read_byte(OAM_START), Some(0x34));
-
-    // VRAM remains accessible in mode 2.
+    assert_eq!(current_mode(&cpu), 0);
+    assert_eq!(cpu.bus.read_byte(OAM_START), Some(0xAB));
+    assert_eq!(cpu.read_mem(OAM_START), Some(0xFF));
     assert_eq!(cpu.read_mem(VRAM_START), Some(0x12));
 }
 
@@ -334,7 +308,7 @@ fn cpu_oam_program(opcode: u8) -> Cpu {
     cpu.bus.write_byte(0xC000, opcode).unwrap();
     cpu.bus.ppu.oam = cpu_oam_pattern();
     enable_lcd(&mut cpu);
-    cpu.bus.ppu.tick(4);
+    cpu.bus.ppu.tick(460); // Normal scanline, dot 8.
     assert_eq!(cpu.bus.ppu.t, 8);
     cpu
 }

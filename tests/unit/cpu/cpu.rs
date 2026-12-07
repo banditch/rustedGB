@@ -489,7 +489,7 @@ fn halted_cpu() -> Cpu {
 #[test]
 fn test_cpu_step_advances_ppu_by_four_t_cycles() {
     let mut cpu = halted_cpu();
-    cpu.bus.ppu.lcdc = 0x80;
+    cpu.bus.ppu.lcdc.0 = 0x80;
 
     assert_eq!(cpu.bus.ppu.t, 0);
 
@@ -505,14 +505,14 @@ fn test_cpu_step_advances_ppu_by_four_t_cycles() {
 #[test]
 fn test_cpu_steps_advance_ppu_through_all_visible_modes() {
     let mut cpu = halted_cpu();
-    cpu.bus.ppu.lcdc = 0x80;
+    cpu.bus.ppu.lcdc.0 = 0x80;
 
-    // 20 steps * 4 cycles = 80 dots.
-    for _ in 0..20 {
+    // 21 steps * 4 cycles = 84 dots.
+    for _ in 0..21 {
         cpu.step().unwrap();
     }
 
-    assert_eq!(cpu.bus.ppu.t, 80);
+    assert_eq!(cpu.bus.ppu.t, 84);
     assert_eq!(cpu.bus.ppu.ly, 0);
     assert_eq!(cpu.bus.ppu.stat & 0x03, 3);
 
@@ -521,17 +521,17 @@ fn test_cpu_steps_advance_ppu_through_all_visible_modes() {
         cpu.step().unwrap();
     }
 
-    assert_eq!(cpu.bus.ppu.t, 252);
+    assert_eq!(cpu.bus.ppu.t, 256);
     assert_eq!(cpu.bus.ppu.stat & 0x03, 0);
 
-    // 51 steps * 4 cycles = 204 additional dots.
-    for _ in 0..51 {
+    // 50 steps * 4 cycles = 200 additional dots.
+    for _ in 0..50 {
         cpu.step().unwrap();
     }
 
     assert_eq!(cpu.bus.ppu.t, 0);
     assert_eq!(cpu.bus.ppu.ly, 1);
-    assert_eq!(cpu.bus.ppu.stat & 0x03, 2);
+    assert_eq!(cpu.bus.ppu.stat & 0x03, 0);
 
     // LY no longer matches the default LYC value of zero.
     assert_eq!(cpu.bus.ppu.stat & 0x04, 0);
@@ -540,7 +540,7 @@ fn test_cpu_steps_advance_ppu_through_all_visible_modes() {
 #[test]
 fn test_cpu_steps_advance_ppu_into_vblank() {
     let mut cpu = halted_cpu();
-    cpu.bus.ppu.lcdc = 0x80;
+    cpu.bus.ppu.lcdc.0 = 0x80;
 
     // 144 scanlines * 456 cycles / 4 cycles per step.
     for _ in 0..16_416 {
@@ -564,7 +564,7 @@ fn test_cpu_steps_advance_ppu_into_vblank() {
 #[test]
 fn test_cpu_steps_complete_ppu_frame() {
     let mut cpu = halted_cpu();
-    cpu.bus.ppu.lcdc = 0x80;
+    cpu.bus.ppu.lcdc.0 = 0x80;
 
     // 154 scanlines * 456 cycles / 4 cycles per step.
     for _ in 0..17_556 {
@@ -573,7 +573,7 @@ fn test_cpu_steps_complete_ppu_frame() {
 
     assert_eq!(cpu.bus.ppu.ly, 0);
     assert_eq!(cpu.bus.ppu.t, 0);
-    assert_eq!(cpu.bus.ppu.stat & 0x03, 2);
+    assert_eq!(cpu.bus.ppu.stat & 0x03, 0);
     assert_eq!(cpu.bus.ppu.stat & 0x04, 0x04);
 }
 
@@ -584,7 +584,7 @@ fn test_cpu_step_respects_lcd_disable_and_updates_timer() {
     let initial_div = cpu.bus.timer.div;
 
     // LCD is disabled by default.
-    assert_eq!(cpu.bus.ppu.lcdc & 0x80, 0);
+    assert_eq!(cpu.bus.ppu.lcdc.0 & 0x80, 0);
 
     cpu.step().unwrap();
 
@@ -592,7 +592,7 @@ fn test_cpu_step_respects_lcd_disable_and_updates_timer() {
     assert_eq!(cpu.bus.timer.div.wrapping_sub(initial_div), 4);
 
     // Enable the LCD and advance both components.
-    cpu.bus.ppu.lcdc = 0x80;
+    cpu.bus.ppu.lcdc.0 = 0x80;
 
     cpu.step().unwrap();
 
@@ -600,7 +600,7 @@ fn test_cpu_step_respects_lcd_disable_and_updates_timer() {
     assert_eq!(cpu.bus.timer.div.wrapping_sub(initial_div), 8);
 
     // Disable the LCD again.
-    cpu.bus.ppu.lcdc = 0x00;
+    cpu.bus.ppu.lcdc.0 = 0x00;
 
     cpu.step().unwrap();
 

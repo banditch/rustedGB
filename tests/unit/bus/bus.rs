@@ -381,7 +381,7 @@ fn test_bus_rom_boundaries() {
 fn test_lcdc_register_read_write() {
     let mut bus = Bus::default();
 
-    // LCDC starts disabled.
+    // lcdc.0 starts disabled.
     assert_eq!(bus.read_byte(0xFF40), Some(0x00));
 
     // Enable LCD and configure its control bits.
@@ -422,16 +422,16 @@ fn test_stat_register_read_write() {
     assert_eq!(bus.write_byte(0xFF41, 0x07), Some(()));
     assert_eq!(bus.read_byte(0xFF41), Some(0x84));
 
-    // Enabling the LCD puts the PPU in mode 2.
+    // Enabling the LCD starts the PPU in mode 0.
     assert_eq!(bus.write_byte(0xFF40, 0x80), Some(()));
-    assert_eq!(bus.read_byte(0xFF41), Some(0x86));
+    assert_eq!(bus.read_byte(0xFF41), Some(0x84));
 
     assert_eq!(bus.write_byte(0xFF41, 0x78), Some(()));
-    assert_eq!(bus.read_byte(0xFF41), Some(0xFE));
+    assert_eq!(bus.read_byte(0xFF41), Some(0xFC));
 }
 
 #[test]
-fn test_lcdc_enable_initializes_ppu_mode() {
+fn test_lcdcenable_initializes_ppu_mode() {
     let mut bus = Bus::default();
 
     assert_eq!(bus.read_byte(0xFF40), Some(0x00));
@@ -443,11 +443,11 @@ fn test_lcdc_enable_initializes_ppu_mode() {
     assert_eq!(bus.read_byte(0xFF40), Some(0x91));
     assert_eq!(bus.ppu.ly, 0);
     assert_eq!(bus.ppu.t, 4);
-    assert_eq!(bus.read_byte(0xFF41), Some(0x86));
+    assert_eq!(bus.read_byte(0xFF41), Some(0x84));
 }
 
 #[test]
-fn test_lcdc_writes_while_enabled_preserve_timing() {
+fn test_lcdcwrites_while_enabled_preserve_timing() {
     let mut bus = Bus::default();
 
     bus.write_byte(0xFF40, 0x80);
@@ -458,7 +458,7 @@ fn test_lcdc_writes_while_enabled_preserve_timing() {
     assert_eq!(bus.ppu.t, 248);
     assert_eq!(bus.ppu.stat & 0x03, 3);
 
-    // Changing other LCDC bits must not restart the PPU.
+    // Changing other lcdc.0 bits must not restart the PPU.
     assert_eq!(bus.write_byte(0xFF40, 0x91), Some(()));
 
     assert_eq!(bus.read_byte(0xFF40), Some(0x91));
@@ -487,7 +487,7 @@ fn test_lcdc_disable_resets_timing_without_clearing_memory() {
     assert_eq!(bus.ppu.ly, 0);
     assert_eq!(bus.ppu.t, 0);
     assert_eq!(bus.ppu.stat & 0x03, 0);
-    assert_eq!(bus.ppu.stat & 0x04, 0x04);
+    assert_eq!(bus.ppu.stat & 0x04, 0);
 
     // Disabled LCD must not advance.
     assert_eq!(bus.ppu.tick(1000), 0x00);
@@ -499,9 +499,9 @@ fn test_lcdc_disable_resets_timing_without_clearing_memory() {
     assert_eq!(bus.read_byte(0xFE00), Some(0xCD));
     assert_eq!(bus.read_byte(0xFF47), Some(0xE4));
 
-    // Enabling it again starts in mode 2.
+    // Enabling it again starts in mode 0.
     assert_eq!(bus.write_byte(0xFF40, 0x80), Some(()));
-    assert_eq!(bus.ppu.stat & 0x03, 2);
+    assert_eq!(bus.ppu.stat & 0x03, 0);
 }
 
 #[test]
@@ -509,6 +509,7 @@ fn test_stat_irq_on_enabling_oam_interrupt() {
     let mut bus = Bus::default();
 
     bus.write_byte(0xFF40, 0x80);
+    bus.ppu.tick(456);
 
     assert_eq!(bus.ifreg & 0x02, 0);
 
@@ -596,6 +597,8 @@ fn test_stat_irq_shared_line_does_not_retrigger_between_sources() {
     let mut bus = Bus::default();
 
     bus.write_byte(0xFF40, 0x80);
+    bus.ppu.tick(456);
+    bus.write_byte(0xFF45, 1);
 
     // Coincidence raises the shared STAT interrupt line.
     bus.write_byte(0xFF41, 0x40);
@@ -622,33 +625,28 @@ fn test_stat_irq_shared_line_does_not_retrigger_between_sources() {
 fn test_stat_irq_lcd_disable_and_reenable() {
     let mut bus = Bus::default();
 
-    // STAT interrupts must not fire while the LCD is disabled.
+    // No mode 2 interrupt while LCD is off or on the startup line.
     bus.write_byte(0xFF41, 0x20);
     assert_eq!(bus.ifreg & 0x02, 0);
-
-    // Enabling LCD enters mode 2 and requests STAT.
     assert_eq!(bus.write_byte(0xFF40, 0x80), Some(()));
+    assert_eq!(bus.ifreg & 0x02, 0);
+    bus.ifreg |= bus.ppu.tick(452);
     assert_eq!(bus.ifreg & 0x02, 0x02);
 
-    bus.write_byte(0xFF0F, 0x00);
-
-    // Writing LCDC while it remains enabled must not retrigger.
-    bus.write_byte(0xFF40, 0x91);
-    assert_eq!(bus.ifreg & 0x02, 0);
-
-    // Disabling LCD clears the internal STAT interrupt line.
-    bus.write_byte(0xFF40, 0x00);
-    assert_eq!(bus.ifreg & 0x02, 0);
-
-    // Re-enabling creates a new rising edge in mode 2.
-    bus.write_byte(0xFF40, 0x80);
-    assert_eq!(bus.ifreg & 0x02, 0x02);
-
-    // Other pending interrupts must be preserved.
+    // Writing LCDC while enabled must not retrigger STAT.
     bus.write_byte(0xFF0F, 0x14);
-    bus.write_byte(0xFF40, 0x00);
-    bus.write_byte(0xFF40, 0x80);
+    bus.write_byte(0xFF40, 0x91);
+    assert_eq!(bus.ifreg, 0x14);
 
+    // LCD off does not advance the PPU or request a new interrupt.
+    bus.write_byte(0xFF40, 0x00);
+    assert_eq!(bus.ppu.tick(1000), 0);
+    assert_eq!(bus.ifreg, 0x14);
+
+    // The next normal scanline requests STAT; other IF bits survive.
+    bus.write_byte(0xFF40, 0x80);
+    assert_eq!(bus.ifreg, 0x14);
+    bus.ifreg |= bus.ppu.tick(452);
     assert_eq!(bus.ifreg, 0x16);
 }
 
@@ -717,6 +715,8 @@ fn test_lyc_comparison_updates_stat() {
     // LY and LYC both start at zero.
     // STAT bit 2 must therefore be set.
     assert_eq!(bus.read_byte(0xFF41), Some(0x84));
+
+    bus.write_byte(0xFF40, 0x80);
 
     // LY != LYC: clear the coincidence flag.
     assert_eq!(bus.write_byte(0xFF45, 0x42), Some(()));
@@ -1041,9 +1041,17 @@ fn post_boot_joypad_and_serial() {
 fn post_boot_ppu_registers() {
     let mut bus = Bus::post(Cartridge::new());
     for (addr, expected) in [
-        (0xFF40, 0x91), (0xFF41, 0x85), (0xFF42, 0), (0xFF43, 0),
-        (0xFF44, 0), (0xFF45, 0), (0xFF47, 0xFC), (0xFF48, 0xFF),
-        (0xFF49, 0xFF), (0xFF4A, 0), (0xFF4B, 0),
+        (0xFF40, 0x91),
+        (0xFF41, 0x85),
+        (0xFF42, 0),
+        (0xFF43, 0),
+        (0xFF44, 0),
+        (0xFF45, 0),
+        (0xFF47, 0xFC),
+        (0xFF48, 0xFF),
+        (0xFF49, 0xFF),
+        (0xFF4A, 0),
+        (0xFF4B, 0),
     ] {
         assert_eq!(bus.read_byte(addr), Some(expected), "{addr:04X}");
     }
@@ -1055,9 +1063,8 @@ fn post_boot_ppu_registers() {
 fn post_boot_apu_registers() {
     let bus = Bus::post(Cartridge::new());
     let expected = [
-        0x80, 0xBF, 0xF3, 0xFF, 0xBF, 0xFF, 0x3F, 0x00,
-        0xFF, 0xBF, 0x7F, 0xFF, 0x9F, 0xFF, 0xBF, 0xFF,
-        0xFF, 0x00, 0x00, 0xBF, 0x77, 0xF3, 0xF1,
+        0x80, 0xBF, 0xF3, 0xFF, 0xBF, 0xFF, 0x3F, 0x00, 0xFF, 0xBF, 0x7F, 0xFF, 0x9F, 0xFF, 0xBF,
+        0xFF, 0xFF, 0x00, 0x00, 0xBF, 0x77, 0xF3, 0xF1,
     ];
     for (offset, value) in expected.into_iter().enumerate() {
         let addr = 0xFF10 + offset as u16;
@@ -1070,8 +1077,13 @@ fn post_boot_does_not_change_default() {
     let _post = Bus::post(Cartridge::new());
     let bus = Bus::default();
     for (addr, expected) in [
-        (0xFF00, 0xFF), (0xFF04, 0), (0xFF0F, 0xE0),
-        (0xFF26, 0x70), (0xFF40, 0), (0xFF47, 0), (0xFFFF, 0),
+        (0xFF00, 0xFF),
+        (0xFF04, 0),
+        (0xFF0F, 0xE0),
+        (0xFF26, 0x70),
+        (0xFF40, 0),
+        (0xFF47, 0),
+        (0xFFFF, 0),
     ] {
         assert_eq!(bus.read_byte(addr), Some(expected), "{addr:04X}");
     }
