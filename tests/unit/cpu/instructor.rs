@@ -3795,7 +3795,11 @@ fn test_memory_transfer_invalid_addresses() {
             // Open I/O and unusable reads return fixed values; writes preserve A.
             assert_eq!(
                 cpu.reg.get_reg(u3::new(0)),
-                if read { if unusable { 0xFF } else { 0xFF } } else { 0xA5 }
+                if read {
+                    if unusable { 0xFF } else { 0xFF }
+                } else {
+                    0xA5
+                }
             );
             assert_eq!(cpu.reg.get_pair(u3::new(2)), original_bc);
             assert_eq!(cpu.reg.get_pair(u3::new(4)), 0x5678);

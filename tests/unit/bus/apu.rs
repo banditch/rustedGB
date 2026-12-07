@@ -435,15 +435,45 @@ mod apu_audio_tests {
     }
 
     #[test]
+    fn div_reset_clocks_only_on_falling_edge() {
+        let mut apu = powered();
+        apu.div_transition(0x0FFF, 0);
+        assert_eq!(apu.frame_step, 0);
+        apu.div_transition(0x1000, 0);
+        assert_eq!(apu.frame_step, 1);
+        apu.div_transition(0, 0);
+        assert_eq!(apu.frame_step, 1);
+    }
+
+    #[test]
+    fn div_edges_ignored_while_powered_off() {
+        let mut apu = powered();
+        apu.div_transition(0x1FFF, 0x2000);
+        apu.write_byte(0xFF26, 0);
+        apu.div_transition(0x1000, 0);
+        assert_eq!(apu.frame_step, 0);
+        apu.write_byte(0xFF26, 0x80);
+        apu.tick(16384);
+        assert_eq!(apu.frame_step, 0);
+        apu.div_transition(0x1FFF, 0x2000);
+        assert_eq!(apu.frame_step, 1);
+    }
+
+    #[test]
     fn frame_timing_and_wrap() {
         let mut apu = powered();
         apu.tick(8191);
+        apu.div_transition(0x0000, 0x1000);
+        apu.div_transition(0x1FFE, 0x1FFF);
         assert_eq!(apu.frame_step, 0);
         apu.tick(1);
+        apu.div_transition(0x1FFF, 0x2000);
         assert_eq!(apu.frame_step, 1);
-        apu.tick(8192 * 7);
+        for _ in 0..7 {
+            apu.tick(8192);
+            apu.div_transition(0x1FFF, 0x2000);
+        }
         assert_eq!(apu.frame_step, 0);
-        assert_eq!(apu.frame_cycles, 0);
     }
 
     #[test]
@@ -452,7 +482,6 @@ mod apu_audio_tests {
         apu.tick(8000);
         apu.write_byte(0xFF26, 0);
         apu.tick(9000);
-        assert_eq!(apu.frame_cycles, 0);
         apu.write_byte(0xFF26, 0x80);
         apu.tick(192);
         assert_eq!(apu.frame_step, 0);
@@ -491,7 +520,7 @@ mod apu_audio_tests {
             apu.write_byte(trigger, 0xC0);
         }
         assert_eq!(apu.read_byte(0xFF26), Some(0xFF));
-        apu.tick(8192);
+        apu.div_transition(0x1FFF, 0x2000);
         assert_eq!(apu.read_byte(0xFF26), Some(0xF0));
     }
 
@@ -501,7 +530,7 @@ mod apu_audio_tests {
         apu.write_byte(0xFF11, 60);
         apu.write_byte(0xFF12, 0xF0);
         apu.write_byte(0xFF14, 0xC0);
-        apu.tick(8192);
+        apu.div_transition(0x1FFF, 0x2000);
         apu.write_byte(0xFF26, 0);
         assert_eq!(apu.channels[0].length, 3);
         apu.write_byte(0xFF26, 0x80);
@@ -513,7 +542,7 @@ mod apu_audio_tests {
     #[test]
     fn length_extra_clock() {
         let mut apu = powered();
-        apu.tick(8192);
+        apu.div_transition(0x1FFF, 0x2000);
         apu.write_byte(0xFF11, 63);
         apu.write_byte(0xFF12, 0xF0);
         apu.write_byte(0xFF14, 0xC0);

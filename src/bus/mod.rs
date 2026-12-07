@@ -142,7 +142,12 @@ impl Bus {
                     self.ifreg |= 0x10
                 }),
                 0xFF01..=0xFF02 => self.serial.write_byte(addr, byte),
-                0xFF04..=0xFF07 => Some(self.timer.write(addr, byte)),
+                0xFF04 => Some({
+                    let old_div = self.timer.div;
+                    self.timer.write(addr, byte);
+                    self.apu.div_transition(old_div, self.timer.div);
+                }),
+                0xFF05..=0xFF07 => Some(self.timer.write(addr, byte)),
                 0xFF0F => Some(self.ifreg = byte),
                 0xFF10..=0xFF3F => self.apu.write_byte(addr, byte),
                 0xFF40 => Some(if self.ppu.set_lcdc(byte) {

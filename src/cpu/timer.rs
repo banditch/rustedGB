@@ -20,7 +20,10 @@ impl Timer for Cpu {
                 }
             }
             let sig = self.bus.timer.signal();
-            self.bus.timer.div = self.bus.timer.div.wrapping_add(1);
+            let old_div = self.bus.timer.div;
+            self.bus.timer.div = old_div.wrapping_add(1);
+            self.bus.apu.tick(1);
+            self.bus.apu.div_transition(old_div, self.bus.timer.div);
             if (sig, self.bus.timer.signal()) == (true, false) {
                 self.bus.timer.inc_tima();
             }

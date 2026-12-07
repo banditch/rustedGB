@@ -90,7 +90,6 @@ pub struct AudioProccesingUnit {
     enabled: bool,
     channel_enable: [bool; 4],
     frame_step: u8,
-    frame_cycles: u16,
     channels: [Channel; 4],
     sweep_shadow: u16,
     sweep_timer: u8,
@@ -127,6 +126,12 @@ impl PostBootDmg for AudioProccesingUnit {
 }
 
 impl AudioProccesingUnit {
+    pub(crate) fn div_transition(&mut self, old: u16, new: u16) {
+        if old & 0x1000 != 0 && new & 0x1000 == 0 {
+            self.clock_frame_sequencer();
+        }
+    }
+
     pub fn read_byte(&self, addr: u16) -> Option<u8> {
         match addr {
             0xFF10..=0xFF25 => {
@@ -200,7 +205,6 @@ impl AudioProccesingUnit {
     fn power_on(&mut self) {
         self.enabled = true;
         self.frame_step = 0;
-        self.frame_cycles = 0;
     }
 
     fn power_off(&mut self) {
@@ -209,7 +213,7 @@ impl AudioProccesingUnit {
         self.registers.fill(0);
         self.channel_enable.fill(false);
         self.frame_step = 0;
-        self.frame_cycles = 0;
+
         // DMG retains the internal length counters, not the register contents.
         for channel in &mut self.channels {
             let length = channel.length;
@@ -541,32 +545,29 @@ impl AudioProccesingUnit {
     }
 
     pub fn tick(&mut self, cycles: u16) {
-        // Advance in chunks ending at the next sample or sequencer event.
         let mut remaining = cycles as u32;
+
         while remaining != 0 {
             let sample_in = (CLOCK - self.sample_phase).div_ceil(SAMPLE_RATE);
-            let frame_in = if self.enabled {
-                8192 - self.frame_cycles as u32
-            } else {
-                u32::MAX
-            };
-            let step = remaining.min(sample_in).min(frame_in);
+
+            let step = remaining.min(sample_in);
+
             if self.enabled {
                 self.advance_channels(step);
-                self.frame_cycles += step as u16;
-                if self.frame_cycles == 8192 {
-                    self.frame_cycles = 0;
-                    self.clock_frame_sequencer();
-                }
             }
+
             self.sample_phase += step * SAMPLE_RATE;
+
             if self.sample_phase >= CLOCK {
                 self.sample_phase -= CLOCK;
+
                 let sample = self.mix();
+
                 if self.samples.len() < BUFFER_LIMIT {
                     self.samples.extend_from_slice(&sample);
                 }
             }
+
             remaining -= step;
         }
     }
